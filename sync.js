@@ -39,6 +39,7 @@ const syncDetail = document.getElementById("sync-detail");
 let unsubscribe = null;
 let ready = false;
 let saveTimer = null;
+let stuckTimer = null;
 
 function setStatus(title, detail) {
   if (syncStatus) syncStatus.textContent = title;
@@ -76,19 +77,24 @@ function watch(user) {
   unsubscribe = null;
   ready = false;
   clearTimeout(saveTimer);
+  clearTimeout(stuckTimer);
   if (authBtn) authBtn.textContent = user ? "Sign out" : "Sign in with Google";
   if (!user) return setStatus("Local workspace", "Saved on this device");
 
   setStatus("Syncing...", "Checking cloud data");
-  unsubscribe = onSnapshot(doc(db, "users", user.uid, "workspace", "state"), (snap) => {
+  stuckTimer = setTimeout(() => setStatus("Can't reach cloud", "Saved on this device. Check that Firestore is set up."), 12000);
+  // includeMetadataChanges: also hear when the server confirms an unchanged cached copy.
+  unsubscribe = onSnapshot(doc(db, "users", user.uid, "workspace", "state"), { includeMetadataChanges: true }, (snap) => {
     // Wait for the server's copy before writing, so it is never overwritten blind.
     if (snap.metadata.fromCache || snap.metadata.hasPendingWrites) return;
+    clearTimeout(stuckTimer);
     const data = snap.data()?.data;
     if (data) window.workspace.merge(JSON.parse(data));
     if (!ready) { ready = true; push(user); }
     else setStatus("Synced", user.email || "Cloud active");
   }, (err) => {
     console.error(err);
+    clearTimeout(stuckTimer);
     setStatus("Sync error", err?.code || "Watch failed");
   });
 }
