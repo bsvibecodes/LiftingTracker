@@ -121,6 +121,7 @@ function allRecords() {
   }
   return records;
 }
+const hasTop = name => ['Bench',fs,'Back squat','Deadlift'].includes(liftGroup(name));
 function previous(name) {
   const group=liftGroup(name);
   return allRecords().filter(x=>liftGroup(x.n)===group && (group!=='Bench' || (x.paused===true)===(name===pb)))
@@ -183,8 +184,10 @@ function train() {
       const update=()=>{x.w=w.value===''?'':+w.value;x.r=r.value===''?'':+r.value;x.at=Date.now();persist();};
       w.onchange=r.onchange=update;
       const extras=el('div',null,rows,'set-extra');
-      const tl=el('label',null,extras);const tc=el('input',null,tl);tc.type='checkbox';tc.checked=!!x.top;tc.disabled=!!x.synced;
-      el('span','Top set',tl);tc.onchange=()=>{x.top=tc.checked;x.at=Date.now();persist();};
+      if(hasTop(name)){
+        const tl=el('label',null,extras);const tc=el('input',null,tl);tc.type='checkbox';tc.checked=!!x.top;tc.disabled=!!x.synced;
+        el('span','Top set',tl);tc.onchange=()=>{x.top=tc.checked;x.at=Date.now();persist();};
+      }
       if(x.synced)el('span','In your sheet',extras,'muted');
     });
     const updateMark=()=>{const done=keys.every(k=>s.sets[k]?.done);marker.textContent=done?'✓':String(index+1);marker.className='num'+(done?' done':'');};
@@ -350,7 +353,7 @@ function settings() {
   const csv=card(stack,'Spreadsheet export');
   button('Download workout CSV',csv,()=>{
     const rows=[['Date','Exercise','Weight (lb)','Reps','Sets','Top set','Paused']];
-    for(const x of allRecords())rows.push([x.date,x.n,x.w,x.r,x.count,!!x.top,!!x.paused]);
+    for(const x of allRecords())rows.push([x.date,x.n,x.w,x.r,x.count,hasTop(x.n)&&!!x.top,!!x.paused]);
     download('lifting-log-'+localDate()+'.csv',rows.map(r=>r.map(v=>'"'+String(v??'').replace(/"/g,'""')+'"').join(',')).join('\n'),'text/csv');
   },'section-gap');
   const install=card(stack,'Install on your phone');
@@ -400,6 +403,8 @@ const readRange = async (sheet,range) => {
   const q=encodeURIComponent(rangeName(sheet,range));
   return (await sheetsAPI('/values/'+q+'?valueRenderOption=UNFORMATTED_VALUE')).values||[];
 };
+const ACCESSORY_HEADER=['Date','Exercise','Weight','Reps','Sets','Notes'];
+const boldHeader=sheetId=>({repeatCell:{range:{sheetId,startRowIndex:0,endRowIndex:1},cell:{userEnteredFormat:{textFormat:{bold:true}}},fields:'userEnteredFormat.textFormat.bold'}});
 async function syncSets() {
   if(!await ensureGoogle())return;
   const pending=[];
@@ -419,19 +424,21 @@ async function syncSets() {
       if(!groups.has(tab))groups.set(tab,[]);groups.get(tab).push(item);
     }
     if(groups.has('Accessories')&&!sheets.has('Accessories')) {
-      await sheetsAPI(':batchUpdate','POST',{requests:[{addSheet:{properties:{title:'Accessories'}}}]});
+      const added=await sheetsAPI(':batchUpdate','POST',{requests:[{addSheet:{properties:{title:'Accessories'}}}]});
       sheets.set('Accessories',{});
-      await sheetsAPI('/values:batchUpdate','POST',{valueInputOption:'RAW',data:[{range:rangeName('Accessories','A1:I1'),values:[['Date','Weight','Reps','Sets','Exercise','Notes','Top Set','Date helper','Paused']]}]});
+      await sheetsAPI('/values:batchUpdate','POST',{valueInputOption:'RAW',data:[{range:rangeName('Accessories','A1:F1'),values:[ACCESSORY_HEADER]}]});
+      await sheetsAPI(':batchUpdate','POST',{requests:[boldHeader(added.replies[0].addSheet.properties.sheetId)]});
     }
     const data=[];
     for(const [tab,items] of groups) {
       if(!sheets.has(tab))throw new Error('Missing sheet tab: '+tab);
       const existing=await readRange(tab,'A:D');
+      if(tab==='Accessories'&&existing[0]?.[1]!=='Exercise')throw new Error('Your Accessories tab needs these columns first: '+ACCESSORY_HEADER.join(', ')+'.');
       let next=existing.length+1;
       for(const {x,date} of items) {
         const row=next++;
         const accessory=tab==='Accessories';
-        data.push({range:rangeName(tab,'A'+row+(accessory?':E':':D')+row),values:[[date,Number(x.w),Number(x.r),1,...(accessory?[x.n]:[])]]});
+        data.push({range:rangeName(tab,'A'+row+(accessory?':E':':D')+row),values:[[date,...(accessory?[x.n]:[]),Number(x.w),Number(x.r),1]]});
         if(!accessory) {
           data.push({range:rangeName(tab,'G'+row),values:[[!!x.top]]});
           if(tab==='Bench')data.push({range:rangeName(tab,'H'+row),values:[[!!x.paused]]});
@@ -550,8 +557,9 @@ async function ensureCloudTab() {
     return;
   }
   try {
-    await sheetsAPI(':batchUpdate','POST',{requests:[{addSheet:{properties:{title:'App Sync'}}}]});
+    const added=await sheetsAPI(':batchUpdate','POST',{requests:[{addSheet:{properties:{title:'App Sync'}}}]});
     await sheetsAPI('/values:batchUpdate','POST',{valueInputOption:'RAW',data:[{range:rangeName('App Sync','A1:F1'),values:[['Event ID','Time','Key','Part','Parts','Data']]}]});
+    await sheetsAPI(':batchUpdate','POST',{requests:[boldHeader(added.replies[0].addSheet.properties.sheetId)]});
   }catch(e){
     const check=await sheetsAPI('?fields=sheets.properties');
     if(!check.sheets.some(s=>s.properties.title==='App Sync'))throw e;
@@ -705,7 +713,7 @@ async function createSheet(){
 }
 const mappingFields = {
   lift:['date','weight','reps','sets','e1rm','volume','top','paused','notes'],
-  accessory:['date','weight','reps','sets','exercise','notes','top','paused'],
+  accessory:['date','exercise','weight','reps','sets','notes'],
   nutrition:['date','weight','calories','protein','carbs','fat']
 };
 const mappingLabels = {
@@ -714,7 +722,7 @@ const mappingLabels = {
   protein:'Protein',carbs:'Carbs',fat:'Fat'
 };
 const mappingGroups = ['Bench','Front Squat','Back Squat','Deadlift','Accessories','Nutrition'];
-const fieldsFor = group => mappingFields[group==='Nutrition'?'nutrition':group==='Accessories'?'accessory':'lift'].filter(f=>f!=='paused'||group==='Bench'||group==='Accessories');
+const fieldsFor = group => mappingFields[group==='Nutrition'?'nutrition':group==='Accessories'?'accessory':'lift'].filter(f=>f!=='paused'||group==='Bench');
 const requiredFor = group => group==='Nutrition'?['date']:group==='Accessories'?['date','weight','reps','exercise']:['date','weight','reps'];
 function columnName(index) {
   let result='';
@@ -840,7 +848,7 @@ async function syncMappedSets(pending) {
       }
       nextRows.set(config.tab,row+1);
       const values={date,weight:Number(x.w),reps:Number(x.r),sets:1,e1rm:estimate(x.w,x.r),
-        volume:Number(x.w)*Number(x.r),top:!!x.top,paused:tab==='Bench'||tab==='Accessories'?!!x.paused:undefined,notes:x.notes||'',exercise:x.n};
+        volume:Number(x.w)*Number(x.r),top:tab==='Accessories'?undefined:!!x.top,paused:tab==='Bench'?!!x.paused:undefined,notes:x.notes||'',exercise:x.n};
       for(const [field,col] of Object.entries(config.columns)) {
         if(col&&!formulaColumns.get(config.tab).has(col)&&values[field]!==undefined&&values[field]!==null)
           data.push({range:rangeName(config.tab,col+row),values:[[values[field]]]});
@@ -912,7 +920,8 @@ async function buildTemplate(){
     number(area(dash,1,8,1,2),'0'), number(area(dash,8,9,1,2),'0.00'),
     ...[100,107,118,134].map((pixelSize,i)=>({updateDimensionProperties:{range:{sheetId:dash,dimension:'COLUMNS',startIndex:i,endIndex:i+1},properties:{pixelSize},fields:'pixelSize'}})),
     write(id('Nutrition'),0,0,[['Date','Morning Weight','Calories','Protein','Carbs','Fat']]), dates(id('Nutrition'),0),
-    write(id('Accessories'),0,0,[['Date','Weight','Reps','Sets','Exercise','Notes','Top Set','Date helper','Paused']]), dates(id('Accessories'),0));
+    write(id('Accessories'),0,0,[ACCESSORY_HEADER]), dates(id('Accessories'),0),
+    ...titles.filter(t=>t!=='Dashboard').map(t=>boldHeader(id(t))));
   await sheetsAPI(':batchUpdate','POST',{requests});
 
   // The Dashboard table is styling only, so a failure here leaves a working sheet.
