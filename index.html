@@ -17,7 +17,14 @@
       <div class="brand"><span class="logo" aria-hidden="true">B</span><div><strong>Lifting log</strong><small>Training workspace</small></div></div>
       <div class="nav-caption">WORKSPACE</div>
       <nav id="navigation" aria-label="Main navigation"></nav>
-      <div class="side-note"><span class="status-dot"></span><span>Local workspace<small>Saved on this device</small></span></div>
+      <div class="side-note">
+        <span class="status-dot" id="sync-dot"></span>
+        <span>
+          <strong id="sync-status">Local workspace</strong>
+          <small id="sync-detail">Saved on this device</small>
+        </span>
+        <button id="auth-btn" class="subtle" type="button">Sign in with Google</button>
+      </div>
     </aside>
     <main id="main">
       <header class="topline"><div><span class="eyebrow">TRAINING WORKSPACE</span><span class="top-divider">/</span><span id="crumb">Train</span></div><button id="install" class="subtle" hidden>Install app</button></header>
@@ -27,5 +34,6 @@
   </div>
   <script src="./data.js"></script>
   <script src="./app.js"></script>
+  <script type="module" src="./sync.js"></script>
 </body>
 </html>
