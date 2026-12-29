@@ -1,6 +1,6 @@
 {
-  "name": "Lifting log",
-  "short_name": "Lifting log",
+  "name": "Lifting Tracker",
+  "short_name": "Lifting Tracker",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
