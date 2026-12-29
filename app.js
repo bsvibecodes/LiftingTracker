@@ -405,6 +405,27 @@ const readRange = async (sheet,range) => {
 };
 const ACCESSORY_HEADER=['Date','Exercise','Weight','Reps','Sets','Notes'];
 const boldHeader=sheetId=>({repeatCell:{range:{sheetId,startRowIndex:0,endRowIndex:1},cell:{userEnteredFormat:{textFormat:{bold:true}}},fields:'userEnteredFormat.textFormat.bold'}});
+// Combine matching sets within the same workout date and exercise.
+function groupedSheetSets(pending,groupFor) {
+  const grouped=new Map();
+  for(const {x,date} of pending) {
+    const group=groupFor(x),weight=Number(x.w),reps=Number(x.r);
+    const key=JSON.stringify([date,group,x.n,weight,reps]);
+    let entry=grouped.get(key);
+    if(!entry) {
+      entry={group,values:{date,exercise:x.n,weight,reps,sets:0,e1rm:estimate(weight,reps),volume:0,
+        top:group==='Accessories'?undefined:false,paused:group==='Bench'?false:undefined,notes:''}};
+      grouped.set(key,entry);
+    }
+    const v=entry.values;
+    v.sets++;v.volume=weight*reps*v.sets;
+    if(group!=='Accessories')v.top=v.top||!!x.top;
+    if(group==='Bench')v.paused=v.paused||!!x.paused;
+    const note=String(x.notes||'').trim();
+    if(note&&!v.notes.split('\n').includes(note))v.notes+=(v.notes?'\n':'')+note;
+  }
+  return [...grouped.values()];
+}
 async function syncSets() {
   if(!await ensureGoogle())return;
   const pending=[];
@@ -419,12 +440,7 @@ async function syncSets() {
   notify('Checking the sheet layout…');
   try {
     const {catalog,mapping}=await resolveLayout([...new Set(pending.map(({x})=>groupFor(x)))]);
-    const entries=pending.map(({x,date})=>{
-      const group=groupFor(x);
-      return {group,values:{date,exercise:x.n,weight:Number(x.w),reps:Number(x.r),sets:1,
-        e1rm:estimate(x.w,x.r),volume:Number(x.w)*Number(x.r),
-        top:group==='Accessories'?undefined:!!x.top,paused:group==='Bench'?!!x.paused:undefined,notes:x.notes||''}};
-    });
+    const entries=groupedSheetSets(pending,groupFor);
     await insertMappedRows(catalog,mapping,entries);
     for(const {x} of pending){x.synced=true;x.at=Date.now();}
     await persist();render();notify('Added '+pending.length+' sets. Existing rows were preserved.');
@@ -896,7 +912,7 @@ function cellValue(value,field) {
   if(field==='date') {
     const serial=(Date.parse(value+'T00:00:00Z')-Date.UTC(1899,11,30))/86400000;
     if(!Number.isFinite(serial))throw new Error('Invalid workout date.');
-    return {userEnteredValue:{numberValue:serial},userEnteredFormat:{numberFormat:{type:'DATE',pattern:'yyyy-mm-dd'}}};
+    return {userEnteredValue:{numberValue:serial},userEnteredFormat:{numberFormat:{type:'DATE',pattern:'mm/dd/yyyy'}}};
   }
   const v=typeof value==='boolean'?{boolValue:value}:typeof value==='number'?{numberValue:value}:{stringValue:String(value)};
   return {userEnteredValue:v};
@@ -951,7 +967,7 @@ async function buildTemplate(){
   const write=(sheetId,rowIndex,columnIndex,rows)=>({updateCells:{start:{sheetId,rowIndex,columnIndex},rows:rows.map(r=>({values:r.map(cell)})),fields:'userEnteredValue'}});
   const format=(range,userEnteredFormat,fields)=>({repeatCell:{range,cell:{userEnteredFormat},fields:'userEnteredFormat.'+fields}});
   const number=(range,pattern,type='NUMBER')=>format(range,{numberFormat:{type,pattern}},'numberFormat');
-  const dates=(sheetId,col)=>number(area(sheetId,1,1000,col,col+1),'m/d/yy','DATE');
+  const dates=(sheetId,col)=>number(area(sheetId,1,1000,col,col+1),'mm/dd/yyyy','DATE');
 
   const meta=await sheetsAPI('?fields=sheets.properties');
   const requests=titles.map((title,index)=>({addSheet:{properties:{sheetId:id(title),title,index,gridProperties:{rowCount:1000,columnCount:26,frozenRowCount:title==='Dashboard'?1:0}}}}));
