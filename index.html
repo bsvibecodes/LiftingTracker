@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111e35">
+  <meta name="description" content="Your personal workout log.">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icon-192.png">
+  <link rel="apple-touch-icon" href="./icon-192.png">
+  <link rel="stylesheet" href="./style.css">
+  <title>Lifting log</title>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand"><span class="logo" aria-hidden="true">B</span><div><strong>Lifting log</strong><small>Training workspace</small></div></div>
+      <div class="nav-caption">WORKSPACE</div>
+      <nav id="navigation" aria-label="Main navigation"></nav>
+      <div class="side-note"><span class="status-dot"></span><span>Local workspace<small>Saved on this device</small></span></div>
+    </aside>
+    <main id="main">
+      <header class="topline"><div><span class="eyebrow">TRAINING WORKSPACE</span><span class="top-divider">/</span><span id="crumb">Train</span></div><button id="install" class="subtle" hidden>Install app</button></header>
+      <div id="notice" role="status" aria-live="polite"></div>
+      <div id="view"></div>
+    </main>
+  </div>
+  <script src="./data.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
