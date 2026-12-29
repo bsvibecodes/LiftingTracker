@@ -1,5 +1,5 @@
 'use strict';
-const DEFAULT_CLIENT_ID = '262356182825-b2fa...apps.googleusercontent.com'; // Replace with full Lift Tracker Web OAuth Client ID
+const DEFAULT_CLIENT_ID = '262356182825-b2fatj36ukhp07o828dggrinstoeea28.apps.googleusercontent.com';
 const $ = id => document.getElementById(id);
 const el = (tag, text, parent, cls) => {
   const node = document.createElement(tag);
@@ -20,14 +20,14 @@ const field = (parent, label, type, value) => {
 const localDate = (d = new Date()) => [d.getFullYear(), String(d.getMonth()+1).padStart(2,'0'), String(d.getDate()).padStart(2,'0')].join('-');
 const uid = () => crypto.randomUUID ? crypto.randomUUID() : Date.now()+'-'+Math.random().toString(36).slice(2);
 const days = Object.keys(P);
-const dayNames = {Mon:'Monday',Tue:'Tuesday',Wed:'Wednesday',Fri:'Friday',Sat:'Saturday'};
+const dayNames = {Mon:'Monday',Tue:'Tuesday',Wed:'Wednesday',Thu:'Thursday',Fri:'Friday',Sat:'Saturday',Sun:'Sunday'};
 const pages = ['Train','Body','Progress','History','Settings'];
 const icons = {Train:'▦',Body:'◉',Progress:'↗',History:'◷',Settings:'⚙'};
-let page = 'Train', date = localDate(), day = ['Mon','Mon','Tue','Wed','Wed','Fri','Sat'][new Date().getDay()];
+let page = 'Train', date = localDate(), day = ['Mon','Mon','Tue','Wed','Fri','Fri','Sat'][new Date().getDay()];
 let db, state, writeChain = Promise.resolve(), timerEnd = 0, restSeconds = 240, installPrompt;
 let accessToken = '', tokenExpires = 0, googleLoading;
 let cloudBaseline = new Map(), cloudTimer, cloudBusy = false, cloudAgain = false, cloudMessage = '';
-const emptyState = () => ({version:1,sessions:{},body:{},photos:[],seedHistory:[],planWeights:{},settings:{sheetId:'',clientId:262356182825-b2fatj36ukhp07o828dggrinstoeea28.apps.googleusercontent.com}});
+const emptyState = () => ({version:1,sessions:{},body:{},photos:[],seedHistory:[],planWeights:{},settings:{sheetId:'',clientId:DEFAULT_CLIENT_ID}});
 function notify(text) { $('notice').textContent = text || ''; }
 function openDB() {
   return new Promise((resolve,reject) => {
@@ -46,6 +46,7 @@ function readDB() {
 }
 function persist() {
   captureCloudChanges();
+  window.onWorkspaceChange?.();
   return persistRaw(true);
 }
 function persistRaw(schedule = false) {
@@ -99,6 +100,7 @@ function card(parent, title, cls='') {
 }
 function render() {
   if(!state) return;
+  applyProgram();
   nav(); $('view').replaceChildren();
   ({Train:train,Body:body,Progress:progress,History:historyPage,Settings:settings}[page])();
 }
@@ -162,7 +164,7 @@ function train() {
     const keys=[];
     ex.s.forEach((target,i)=>{
       const key=name+'|'+i;keys.push(key);
-      const last=previous(name);
+      const last=Object.values(state.sessions).filter(p=>p.day===day && p.date<date && p.sets[key]?.done).sort((a,b)=>b.date.localeCompare(a.date))[0]?.sets[key];
       const x=s.sets[key] ||= {id:uid(),n:name,w:last?.w ?? state.planWeights?.[day]?.[index]?.[i] ?? '',r:'',done:false,top:false,paused:name===pb,synced:false};
       const row=el('div',null,rows,'set-row');
       el('span','Set '+(i+1),row,'set-label');
@@ -173,16 +175,16 @@ function train() {
         if(!x.done && (r.value==='' || !Number.isInteger(+r.value) || +r.value<0 || w.value==='' || +w.value<0)) {
           notify('Enter a valid weight and rep count first.');r.focus();return;
         }
-        x.w=+w.value;x.r=+r.value;x.done=!x.done;
+        x.w=+w.value;x.r=+r.value;x.done=!x.done;x.at=Date.now();
         persist(); if(x.done){timerEnd=Date.now()+restSeconds*1000;notify('Set logged on this device.');}
         render();
       },'check');
       check.setAttribute('aria-label','Set '+(i+1)+' done');check.setAttribute('aria-pressed',String(x.done));check.disabled=!!x.synced;
-      const update=()=>{x.w=w.value===''?'':+w.value;x.r=r.value===''?'':+r.value;persist();};
+      const update=()=>{x.w=w.value===''?'':+w.value;x.r=r.value===''?'':+r.value;x.at=Date.now();persist();};
       w.onchange=r.onchange=update;
       const extras=el('div',null,rows,'set-extra');
       const tl=el('label',null,extras);const tc=el('input',null,tl);tc.type='checkbox';tc.checked=!!x.top;tc.disabled=!!x.synced;
-      el('span','Top set',tl);tc.onchange=()=>{x.top=tc.checked;persist();};
+      el('span','Top set',tl);tc.onchange=()=>{x.top=tc.checked;x.at=Date.now();persist();};
       if(x.synced)el('span','In your sheet',extras,'muted');
     });
     const updateMark=()=>{const done=keys.every(k=>s.sets[k]?.done);marker.textContent=done?'✓':String(index+1);marker.className='num'+(done?' done':'');};
@@ -237,6 +239,7 @@ function body() {
   button('Save daily entry',c,()=>{
     if(Object.values(fields).some(i=>i.value!=='' && (+i.value<0 || !Number.isFinite(+i.value)))){notify('Enter valid positive values.');return;}
     state.body[date]=Object.fromEntries(Object.entries(fields).filter(([,i])=>i.value!=='').map(([k,i])=>[k,+i.value]));
+    state.body[date].at=Date.now();
     persist();notify('Daily entry saved on this device.');
   },'primary section-gap');
   button('Send entry to Nutrition sheet',c,()=>syncBody(),'section-gap');
@@ -291,7 +294,7 @@ function progress() {
   button('Save lift',c,()=>{
     if(!d.value||w.value===''||r.value===''||+w.value<0||+r.value<0||!Number.isInteger(+r.value)){notify('Enter a date, weight and whole-number reps.');return;}
     const key=d.value+'_extra';const s=state.sessions[key]||={date:d.value,day:'extra',variants:{},sets:{}};
-    const id=uid();s.sets[id]={id,n:sel.value,w:+w.value,r:+r.value,done:true,top:true,paused:false,synced:false};
+    const id=uid();s.sets[id]={id,n:sel.value,w:+w.value,r:+r.value,done:true,top:true,paused:false,synced:false,at:Date.now()};
     persist();notify('Lift saved on this device.');render();
   },'primary');
 }
@@ -312,16 +315,13 @@ function download(name,content,type) {
 function settings() {
   hero('WORKSPACE','Settings','Manage local backups, installation and Google Sheets connection.');
   const stack=el('div',null,$('view'),'stack');
+  programEditor(stack);
   const c=card(stack,'Google Sheets');
-  el('p','Paste your Google Sheet link to send completed sets and daily entries.',c,'muted');
-  const sid=field(c,'Spreadsheet ID or URL','text',state.settings.sheetId);
-  button('Save sheet',c,()=>{
-    const id=sid.value.trim().match(/\/spreadsheets\/d\/([\w-]+)/)?.[1]||sid.value.trim();
-    if(!/^[\w-]+$/.test(id)){notify('Enter a valid spreadsheet ID or URL.');return;}
-    if(state.settings.sheetId!==id)state.cloud=null;
-    state.settings={sheetId:id,clientId:DEFAULT_CLIENT_ID};accessToken='';persist();notify('Sheet saved.');
-  },'section-gap');
-  button('Connect Google Sheets',c,()=>connectGoogle(),'primary section-gap');
+  el('p',state.settings.sheetId?'Linked sheet: '+(state.settings.sheetName||'your tracker'):'Link a sheet from your Google Drive, or have one made for you.',c,'muted');
+  button('Choose from Google Drive',c,()=>chooseSheet(),'primary section-gap');
+  button('Create a new tracker sheet',c,()=>createSheet(),'section-gap');
+  button('Connect Google Sheets',c,()=>connectGoogle(),'section-gap');
+  loadGoogle().catch(()=>{});loadPicker().catch(()=>{});
   el('p',accessToken && Date.now()<tokenExpires?'Connected for this browser session.':'Not connected. No data is sent until you choose to sync.',c,'notice-inline');
   const cloud=card(stack,'Cross-device cloud sync');
   el('p','Use an App Sync tab in your Google Sheet to share your log between devices. Anyone with access to the sheet can read the synced entries and photos.',cloud,'muted');
@@ -363,13 +363,13 @@ function loadGoogle() {
   return googleLoading;
 }
 async function connectGoogle() {
-  const clientId=state.settings.clientId||DEFAULT_CLIENT_ID;
+  const clientId=DEFAULT_CLIENT_ID;
   if(!clientId){notify('Google Sheets connection is not configured.');return false;}
   try {
     await loadGoogle();
     return await new Promise(resolve=>{
       const client=google.accounts.oauth2.initTokenClient({
-        client_id:clientId,scope:'https://www.googleapis.com/auth/spreadsheets',
+        client_id:clientId,scope:'https://www.googleapis.com/auth/drive.file',
         callback:response=>{
           if(response.error||!response.access_token){notify('Google connection was not completed.');resolve(false);return;}
           accessToken=response.access_token;tokenExpires=Date.now()+Number(response.expires_in||3600)*1000-60000;
@@ -436,7 +436,7 @@ async function syncSets() {
       }
     }
     await sheetsAPI('/values:batchUpdate','POST',{valueInputOption:'USER_ENTERED',data});
-    for(const {x} of pending)x.synced=true;
+    for(const {x} of pending){x.synced=true;x.at=Date.now();}
     await persist();notify('Added '+pending.length+' sets to Google Sheets.');render();
   }catch(e){notify('Sync could not be confirmed. Check the sheet before retrying to avoid duplicates. '+e.message);}
 }
@@ -609,3 +609,135 @@ async function cloudSync() {
     if(cloudAgain){cloudAgain=false;scheduleCloud();}
   }
 }
+
+// Each person can replace the built-in split with their own.
+const WEEK=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+const DEFAULT_PROGRAM=structuredClone(P);
+function applyProgram(){
+  const plan=state.program||DEFAULT_PROGRAM;
+  for(const d of Object.keys(P))delete P[d];
+  for(const d of WEEK)if(plan[d])P[d]=plan[d];
+  days.length=0;days.push(...Object.keys(P));
+  if(!P[day])day=days[0];
+}
+const planText=list=>list.map(ex=>{
+  const groups=[];
+  for(const t of ex.s){const last=groups.at(-1);if(last&&last.r===t.r)last.n++;else groups.push({r:t.r,n:1});}
+  return ex.n+': '+groups.map(x=>x.n+'x'+x.r).join(', ');
+}).join('\n');
+function parseDay(text,label){
+  return text.split('\n').map(line=>line.trim()).filter(Boolean).map(line=>{
+    const at=line.lastIndexOf(':');
+    const name=line.slice(0,at).trim(), groups=line.slice(at+1).split(',').map(x=>x.trim().match(/^(\d{1,2})\s*[x×]\s*(\d+(-\d+)?|AMRAP)$/i));
+    if(at<1||!name||groups.some(x=>!x||!+x[1]))throw new Error(label+': check the line “'+line+'”. Example: Flat bench: 1x2-4, 2x5-7');
+    return {n:name,s:groups.flatMap(x=>Array.from({length:+x[1]},()=>({w:null,r:x[2].toUpperCase()})))};
+  });
+}
+function programEditor(stack){
+  const c=card(stack,'Workout program');
+  el('p','One exercise per line, such as “Flat bench: 1x2-4, 2x5-7”. Leave rest days empty.',c,'muted');
+  const inputs=WEEK.map(d=>{
+    const box=el('details',null,c,'section-gap');el('summary',d+(P[d]?' · '+P[d][0]:' · Rest'),box);
+    const name=field(box,'Day name','text',P[d]?.[0]||'');
+    const list=el('textarea',null,box);list.rows=8;list.value=P[d]?planText(P[d][1]):'';list.setAttribute('aria-label',d+' exercises');
+    list.style.cssText='width:100%;box-sizing:border-box;font:inherit;padding:8px';
+    return {d,name,list};
+  });
+  const save=plan=>{state.program=plan;state.programAt=Date.now();persist();render();notify('Program saved.');};
+  button('Save program',c,()=>{
+    try{
+      const plan={};
+      for(const {d,name,list} of inputs){const ex=parseDay(list.value,d);if(ex.length)plan[d]=[name.value.trim()||'Workout',ex];}
+      if(!Object.keys(plan).length)throw new Error('Add at least one exercise first.');
+      save(plan);
+    }catch(e){notify(e.message);}
+  },'primary section-gap');
+  button('Restore the original split',c,()=>{if(confirm('Replace your program with the original split? Logged workouts stay.'))save(null);},'section-gap');
+}
+
+// Linking a sheet: drive.file only grants access to files the person picks or this app creates.
+const PICKER_KEY='AIzaSyCQHcnx6WNcm1aVuoT4JfeWesG5-H7woBs', PROJECT_NUMBER='262356182825';
+let pickerLoading;
+function loadPicker(){
+  return pickerLoading||=new Promise((resolve,reject)=>{
+    const script=document.createElement('script');script.src='https://apis.google.com/js/api.js';
+    script.onload=()=>gapi.load('picker',resolve);
+    script.onerror=()=>{pickerLoading=null;reject(new Error('Could not load Google Drive.'));};
+    document.head.append(script);
+  });
+}
+const signedIn=async()=>(accessToken && Date.now()<tokenExpires) || await connectGoogle();
+function useSheet(id,name){
+  if(state.settings.sheetId!==id)state.cloud=null;
+  state.settings={sheetId:id,sheetName:name,clientId:DEFAULT_CLIENT_ID};
+  persist();render();
+}
+async function chooseSheet(){
+  if(!await signedIn())return;
+  try{
+    await loadPicker();
+    new google.picker.PickerBuilder()
+      .setOAuthToken(accessToken).setDeveloperKey(PICKER_KEY).setAppId(PROJECT_NUMBER)
+      .addView(new google.picker.DocsView(google.picker.ViewId.SPREADSHEETS))
+      .setCallback(async data=>{
+        if(data.action!==google.picker.Action.PICKED)return;
+        const file=data.docs[0];useSheet(file.id,file.name);
+        try{await ensureTabs(true);notify('Linked '+file.name+'.');}
+        catch(e){notify('Linked, but could not check its tabs. '+e.message);}
+      }).build().setVisible(true);
+  }catch(e){notify(e.message||'Could not open Google Drive.');}
+}
+async function createSheet(){
+  if(!await signedIn())return;
+  try{
+    const response=await fetch('https://sheets.googleapis.com/v4/spreadsheets',{method:'POST',headers:{Authorization:'Bearer '+accessToken,'Content-Type':'application/json'},body:JSON.stringify({properties:{title:'Lifting Tracker'}})});
+    const made=await response.json();
+    if(!response.ok)throw new Error(made.error?.message||'Google Sheets request failed.');
+    useSheet(made.spreadsheetId,'Lifting Tracker');
+    await ensureTabs(false);
+    notify('Created “Lifting Tracker” in your Google Drive.');
+  }catch(e){notify('Could not finish setting up the sheet. '+e.message);}
+}
+async function ensureTabs(ask){
+  const lift=['Date','Weight','Reps','Sets','e1RM','Volume','Top Set','','Paused','Notes'];
+  const tabs={Bench:lift,'Front Squat':lift,'Back Squat':lift,Deadlift:lift,
+    Accessories:['Date','Weight','Reps','Sets','Exercise','Notes','Top Set','Date helper','Paused'],
+    Nutrition:['Date','Morning Weight','Calories','Protein','Carbs','Fat']};
+  const meta=await sheetsAPI('?fields=sheets.properties');
+  const have=new Set(meta.sheets.map(x=>x.properties.title));
+  const missing=Object.keys(tabs).filter(t=>!have.has(t));
+  if(!missing.length || (ask && !confirm('Add these tabs to your sheet: '+missing.join(', ')+'?')))return;
+  await sheetsAPI(':batchUpdate','POST',{requests:missing.map(title=>({addSheet:{properties:{title}}}))});
+  await sheetsAPI('/values:batchUpdate','POST',{valueInputOption:'RAW',data:missing.map(t=>({range:rangeName(t,'A1'),values:[tabs[t]]}))});
+}
+
+// Merge cloud data into this device; the newer edit of each set or day wins.
+window.workspace={
+  export:()=>({sessions:state.sessions,body:state.body,program:state.program||null,programAt:state.programAt||0}),
+  merge(remote){
+    let changed=false;
+    const take=(to,key,v)=>{if(v && (!to[key] || (v.at||0)>(to[key].at||0))){to[key]=v;changed=true;}};
+    for(const [id,s] of Object.entries(remote.sessions||{})){
+      const mine=state.sessions[id]||={date:s.date,day:s.day,variants:s.variants||{},sets:{}};
+      for(const [k,x] of Object.entries(s.sets||{}))take(mine.sets,k,x);
+    }
+    for(const [d,v] of Object.entries(remote.body||{}))take(state.body,d,v);
+    if((remote.programAt||0)>(state.programAt||0)){state.program=remote.program;state.programAt=remote.programAt;changed=true;}
+    if(changed){captureCloudChanges();persistRaw(true);render();}
+  }
+};
+async function start(){
+  try{
+    db=await openDB();
+    state={...emptyState(),...await readDB()};
+    applyProgram();
+    const todayCode=WEEK[(new Date().getDay()+6)%7];if(P[todayCode])day=todayCode;
+    render();
+    window.workspaceReady=true;
+    window.dispatchEvent(new Event('workspace-ready'));
+  }catch(e){notify('Could not open storage on this device. '+(e?.message||''));}
+}
+window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e;$('install').hidden=false;});
+$('install').onclick=async()=>{await installPrompt?.prompt();$('install').hidden=true;};
+if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
+start();

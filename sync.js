@@ -11,7 +11,6 @@ import {
   persistentLocalCache,
   persistentSingleTabManager,
   doc,
-  getDoc,
   setDoc,
   onSnapshot
 } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
@@ -38,166 +37,62 @@ const syncStatus = document.getElementById("sync-status");
 const syncDetail = document.getElementById("sync-detail");
 
 let unsubscribe = null;
-let applyingRemote = false;
-let initialSyncDone = false;
+let ready = false;
 let saveTimer = null;
-let lastSyncedSnapshot = "";
 
 function setStatus(title, detail) {
   if (syncStatus) syncStatus.textContent = title;
   if (syncDetail) syncDetail.textContent = detail;
 }
 
-function readAllLocal() {
-  const out = {};
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i);
-    if (
-      !key ||
-      key.startsWith("firebase:") ||
-      key.startsWith("WORKBOX") ||
-      key.startsWith("sw-")
-    ) {
-      continue;
-    }
-    const val = localStorage.getItem(key);
-    if (typeof val === "string" && val.length < 500_000) {
-      out[key] = val;
-    }
-  }
-  return out;
-}
-
-function writeAllLocal(items) {
-  if (!items || typeof items !== "object") return;
-  const nextSerialized = JSON.stringify(items);
-  if (nextSerialized === lastSyncedSnapshot) return;
-
-  applyingRemote = true;
-  let changed = false;
-  Object.entries(items).forEach(([k, v]) => {
-    if (typeof v === "string" && localStorage.getItem(k) !== v) {
-      localStorage.setItem(k, v);
-      changed = true;
-    }
-  });
-  lastSyncedSnapshot = nextSerialized;
-  applyingRemote = false;
-
-  if (changed) {
-    window.dispatchEvent(new Event("storage"));
-  }
-}
-
-async function flushToCloud(uid) {
-  const items = readAllLocal();
-  const serialized = JSON.stringify(items);
-  if (serialized === lastSyncedSnapshot) {
-    setStatus("Synced", auth.currentUser?.email || "Cloud active");
-    return;
-  }
-
-  setStatus("Syncing...", "Saving to cloud");
+async function push(user) {
   try {
-    const ref = doc(db, "users", uid, "workspace", "state");
-    await setDoc(ref, { items, updatedAt: Date.now() }, { merge: true });
-    lastSyncedSnapshot = serialized;
-    setStatus("Synced", auth.currentUser?.email || "Cloud active");
+    const data = JSON.stringify(window.workspace.export());
+    await setDoc(doc(db, "users", user.uid, "workspace", "state"), { data, updatedAt: Date.now() }, { merge: true });
+    setStatus("Synced", user.email || "Cloud active");
   } catch (err) {
-    console.error("Firestore setDoc error:", err);
-    setStatus("Sync error", err?.code || err?.message || "Write blocked");
+    console.error(err);
+    setStatus("Sync error", err?.code || "Saved on this device");
   }
 }
 
-function scheduleCloudSave(uid) {
+window.onWorkspaceChange = () => {
+  const user = auth.currentUser;
+  if (!ready || !user) return;
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    flushToCloud(uid).catch((err) => {
-      console.error("Scheduled sync error:", err);
-      setStatus("Sync error", "Saved locally");
-    });
-  }, 400);
-}
-
-const originalSetItem = localStorage.setItem.bind(localStorage);
-localStorage.setItem = function (key, value) {
-  originalSetItem(key, value);
-  if (
-    initialSyncDone &&
-    !applyingRemote &&
-    auth.currentUser &&
-    !String(key).startsWith("firebase:")
-  ) {
-    scheduleCloudSave(auth.currentUser.uid);
-  }
+  saveTimer = setTimeout(() => push(user), 800);
 };
 
 authBtn?.addEventListener("click", async () => {
-  if (auth.currentUser) {
-    clearTimeout(saveTimer);
-    await signOutUser();
-  } else {
-    try {
-      await signIn();
-    } catch (err) {
-      setStatus("Sign-in failed", err?.message || "Try again");
-    }
-  }
-});
-
-onAuthStateChanged(auth, async (user) => {
-  if (unsubscribe) {
-    unsubscribe();
-    unsubscribe = null;
-  }
-  clearTimeout(saveTimer);
-  initialSyncDone = false;
-
-  if (!user) {
-    lastSyncedSnapshot = "";
-    if (authBtn) authBtn.textContent = "Sign in with Google";
-    setStatus("Local workspace", "Saved on this device");
-    return;
-  }
-
-  if (authBtn) authBtn.textContent = "Sign out";
-  setStatus("Syncing...", "Checking cloud data");
-
   try {
-    const ref = doc(db, "users", user.uid, "workspace", "state");
-    const snap = await getDoc(ref);
-
-    if (!snap.exists()) {
-      await flushToCloud(user.uid);
-    } else {
-      const items = snap.data()?.items;
-      if (items) {
-        writeAllLocal(items);
-      } else {
-        lastSyncedSnapshot = JSON.stringify(readAllLocal());
-      }
-      setStatus("Synced", user.email || "Cloud active");
-    }
-
-    initialSyncDone = true;
-
-    unsubscribe = onSnapshot(
-      ref,
-      (docSnap) => {
-        if (!docSnap.exists() || docSnap.metadata.hasPendingWrites) return;
-        const items = docSnap.data()?.items;
-        if (items) {
-          writeAllLocal(items);
-          setStatus("Synced", user.email || "Cloud active");
-        }
-      },
-      (err) => {
-        console.error("Firestore watch error:", err);
-        setStatus("Sync error", err?.code || "Watch failed");
-      }
-    );
+    await (auth.currentUser ? signOutUser() : signIn());
   } catch (err) {
-    console.error("Initial sync error:", err);
-    setStatus("Sync error", err?.code || err?.message || "Check rules");
+    setStatus("Sign-in failed", err?.message || "Try again");
   }
 });
+
+function watch(user) {
+  unsubscribe?.();
+  unsubscribe = null;
+  ready = false;
+  clearTimeout(saveTimer);
+  if (authBtn) authBtn.textContent = user ? "Sign out" : "Sign in with Google";
+  if (!user) return setStatus("Local workspace", "Saved on this device");
+
+  setStatus("Syncing...", "Checking cloud data");
+  unsubscribe = onSnapshot(doc(db, "users", user.uid, "workspace", "state"), (snap) => {
+    // Wait for the server's copy before writing, so it is never overwritten blind.
+    if (snap.metadata.fromCache || snap.metadata.hasPendingWrites) return;
+    const data = snap.data()?.data;
+    if (data) window.workspace.merge(JSON.parse(data));
+    if (!ready) { ready = true; push(user); }
+    else setStatus("Synced", user.email || "Cloud active");
+  }, (err) => {
+    console.error(err);
+    setStatus("Sync error", err?.code || "Watch failed");
+  });
+}
+
+const listen = () => onAuthStateChanged(auth, watch);
+if (window.workspaceReady) listen();
+else window.addEventListener("workspace-ready", listen, { once: true });
