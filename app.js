@@ -1,4 +1,5 @@
 'use strict';
+const DEFAULT_CLIENT_ID = '262356182825-b2fa...apps.googleusercontent.com'; // Replace with full Lift Tracker Web OAuth Client ID
 const $ = id => document.getElementById(id);
 const el = (tag, text, parent, cls) => {
   const node = document.createElement(tag);
@@ -26,7 +27,7 @@ let page = 'Train', date = localDate(), day = ['Mon','Mon','Tue','Wed','Wed','Fr
 let db, state, writeChain = Promise.resolve(), timerEnd = 0, restSeconds = 240, installPrompt;
 let accessToken = '', tokenExpires = 0, googleLoading;
 let cloudBaseline = new Map(), cloudTimer, cloudBusy = false, cloudAgain = false, cloudMessage = '';
-const emptyState = () => ({version:1,sessions:{},body:{},photos:[],seedHistory:[],planWeights:{},settings:{sheetId:'',clientId:''}});
+const emptyState = () => ({version:1,sessions:{},body:{},photos:[],seedHistory:[],planWeights:{},settings:{sheetId:'',clientId:262356182825-b2fatj36ukhp07o828dggrinstoeea28.apps.googleusercontent.com}});
 function notify(text) { $('notice').textContent = text || ''; }
 function openDB() {
   return new Promise((resolve,reject) => {
@@ -312,15 +313,13 @@ function settings() {
   hero('WORKSPACE','Settings','Manage local backups, installation and Google Sheets connection.');
   const stack=el('div',null,$('view'),'stack');
   const c=card(stack,'Google Sheets');
-  el('p','Connect your own Google Sheets OAuth web client to send completed sets and daily entries.',c,'muted');
-  const g=el('div',null,c,'field-grid');
-  const sid=field(g,'Spreadsheet ID or URL','text',state.settings.sheetId);
-  const client=field(g,'Google OAuth web client ID','text',state.settings.clientId);
-  button('Save settings',c,()=>{
+  el('p','Paste your Google Sheet link to send completed sets and daily entries.',c,'muted');
+  const sid=field(c,'Spreadsheet ID or URL','text',state.settings.sheetId);
+  button('Save sheet',c,()=>{
     const id=sid.value.trim().match(/\/spreadsheets\/d\/([\w-]+)/)?.[1]||sid.value.trim();
     if(!/^[\w-]+$/.test(id)){notify('Enter a valid spreadsheet ID or URL.');return;}
     if(state.settings.sheetId!==id)state.cloud=null;
-    state.settings={sheetId:id,clientId:client.value.trim()};accessToken='';persist();notify('Settings saved.');
+    state.settings={sheetId:id,clientId:DEFAULT_CLIENT_ID};accessToken='';persist();notify('Sheet saved.');
   },'section-gap');
   button('Connect Google Sheets',c,()=>connectGoogle(),'primary section-gap');
   el('p',accessToken && Date.now()<tokenExpires?'Connected for this browser session.':'Not connected. No data is sent until you choose to sync.',c,'notice-inline');
@@ -343,7 +342,7 @@ function settings() {
       const data=JSON.parse(await imp.files[0].text());
       if(data.version!==1||!data.sessions||!data.body||!Array.isArray(data.photos)||!data.settings)throw new Error();
       if(!confirm('Replace this device’s current local log with the backup?'))return;
-      state=data;accessToken='';await persist();notify('Backup imported.');render();
+      state=data;state.settings.clientId=state.settings.clientId||DEFAULT_CLIENT_ID;accessToken='';await persist();notify('Backup imported.');render();
     }catch{notify('That backup could not be imported.');}
   };
   const csv=card(stack,'Spreadsheet export');
@@ -364,12 +363,13 @@ function loadGoogle() {
   return googleLoading;
 }
 async function connectGoogle() {
-  if(!state.settings.clientId){notify('Enter and save your Google OAuth web client ID first.');return false;}
+  const clientId=state.settings.clientId||DEFAULT_CLIENT_ID;
+  if(!clientId){notify('Google Sheets connection is not configured.');return false;}
   try {
     await loadGoogle();
     return await new Promise(resolve=>{
       const client=google.accounts.oauth2.initTokenClient({
-        client_id:state.settings.clientId,scope:'https://www.googleapis.com/auth/spreadsheets',
+        client_id:clientId,scope:'https://www.googleapis.com/auth/spreadsheets',
         callback:response=>{
           if(response.error||!response.access_token){notify('Google connection was not completed.');resolve(false);return;}
           accessToken=response.access_token;tokenExpires=Date.now()+Number(response.expires_in||3600)*1000-60000;
@@ -458,8 +458,6 @@ async function syncBody() {
     notify('Daily entry sent to Nutrition.');
   }catch(e){notify('Could not confirm the daily sync. Check your sheet. '+e.message);}
 }
-// Each change is an immutable event. Sheets appends let two devices write
-// independently, and event IDs make a retry safe after an uncertain response.
 function cloudEntities() {
   const map=new Map(),key=(...parts)=>JSON.stringify(parts);
   if(state.seedHistory?.length)map.set(key('history'),state.seedHistory);
@@ -568,80 +566,46 @@ async function appendCloudEvents(events) {
 }
 async function enableCloud() {
   if(!await ensureGoogle())return;
-  if(!confirm('Enable cloud sync to your connected Google Sheet? Workout history, daily entries and photos will be readable by anyone who can access that sheet. Existing cloud entries win on the first merge when the same entry exists on both devices.'))return;
-  if(state.cloud)state.cloud.enabled=true;
-  else state.cloud={enabled:true,initialized:false,versions:{},pending:[]};
-  await persistRaw();await cloudSync();
+  if(!confirm('Enable cloud sync to your connected Google Sheet? Workout history, daily entries and photos will be readable by anyone who can access that sheet. Existing cloud entries win on conflicts.'))return;
+  state.cloud={enabled:true,initialized:false,versions:{},pending:[]};
+  cloudBaseline=snapshotEntities(cloudEntities());
+  await persistRaw(false);
+  await cloudSync();
 }
 function scheduleCloud() {
   clearTimeout(cloudTimer);
-  if(!state.cloud?.enabled||!accessToken||Date.now()>=tokenExpires)return;
-  cloudTimer=setTimeout(()=>cloudSync(true),1500);
+  cloudTimer=setTimeout(()=>cloudSync(),1200);
 }
-async function cloudSync(automatic=false) {
-  if(!state?.cloud?.enabled || !accessToken || Date.now()>=tokenExpires) {
-    cloudMessage='Reconnect Google Sheets to resume.';
-    if(!automatic)notify(cloudMessage);
-    return;
-  }
+async function cloudSync() {
+  if(!state.cloud?.enabled)return;
   if(cloudBusy){cloudAgain=true;return;}
-  if(automatic && (document.hidden || ['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName)))return;
-  cloudBusy=true;cloudMessage='Syncing…';
-  if(!automatic)notify(cloudMessage);
-  let changed=false,success=false;
+  if(!accessToken || Date.now()>=tokenExpires){cloudMessage='Connect Google Sheets to resume syncing.';updateCloudStatus();return;}
+  cloudBusy=true;
   try {
     await ensureCloudTab();
-    const remote=await readCloudEvents(),latest=new Map(),c=state.cloud;
-    if(!c?.enabled)return;
-    for(const e of remote.values())if(newer(e,latest.get(e.key)))latest.set(e.key,e);
-    for(const [key,e] of latest) {
-      if(newer(e,c.versions[key])) {
-        applyCloudEvent(e);c.versions[key]={id:e.id,stamp:e.stamp};changed=true;
-      }
+    const remote=await readCloudEvents();
+    const latestByKey=new Map();
+    for(const e of remote.values())if(newer(e,latestByKey.get(e.key)))latestByKey.set(e.key,e);
+    for(const [key,e] of latestByKey) {
+      const local=state.cloud.versions[key];
+      if(!local || newer(e,local)){applyCloudEvent(e);state.cloud.versions[key]={id:e.id,stamp:e.stamp};}
     }
-    c.pending=c.pending.filter(e=>!remote.has(e.id));
-    if(!c.initialized) {
-      for(const [key,value] of cloudEntities())if(!c.versions[key])queueCloud(key,value);
-      c.initialized=true;
+    const toSend=[];
+    for(const e of state.cloud.pending||[]) {
+      const cur=latestByKey.get(e.key);
+      if(!cur || newer(e,cur)){toSend.push(e);latestByKey.set(e.key,e);}
     }
+    if(toSend.length){await appendCloudEvents(toSend);state.cloud.pending=[];}
+    state.cloud.initialized=true;
     cloudBaseline=snapshotEntities(cloudEntities());
-    await persistRaw();
-    const outgoing=[...c.pending];
-    await appendCloudEvents(outgoing);
-    const sent=new Set(outgoing.map(e=>e.id));
-    c.pending=c.pending.filter(e=>!sent.has(e.id));
-    await persistRaw();
-    cloudMessage='Last synced '+new Date().toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})+'.';
-    success=true;
-    if(!automatic)notify(cloudMessage);
-    if(changed && !['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName))render();
-  }catch(e) {
-    cloudMessage='Sync paused. Reconnect or try again. '+e.message;
-    if(!automatic)notify(cloudMessage);
-  }finally {
-    cloudBusy=false;
+    cloudMessage='Synced at '+new Date().toLocaleTimeString();
+    await persistRaw(false);
+    render();
+  }catch(e){
+    cloudMessage='Sync error: '+(e.message||'could not reach Google Sheets.');
     updateCloudStatus();
-    if(success && (cloudAgain||state.cloud?.pending?.length)){cloudAgain=false;scheduleCloud();}
-    else cloudAgain=false;
+  }finally{
+    cloudBusy=false;
+    if(cloudAgain){cloudAgain=false;scheduleCloud();}
   }
 }
-setInterval(()=>{if(state?.cloud?.enabled)cloudSync(true);},45000);
-window.addEventListener('focus',()=>{if(state?.cloud?.enabled)cloudSync(true);});
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&state?.cloud?.enabled)cloudSync(true);});
-window.addEventListener('beforeinstallprompt',event=>{
-  event.preventDefault();installPrompt=event;$('install').hidden=false;
-});
-$('install').onclick=async()=>{
-  if(!installPrompt)return;
-  await installPrompt.prompt();await installPrompt.userChoice;installPrompt=null;$('install').hidden=true;
-};
-if('serviceWorker' in navigator && (location.protocol==='https:' || location.hostname==='localhost' || location.hostname==='127.0.0.1')) {
-  navigator.serviceWorker.register('./sw.js').catch(()=>{});
-}
-(async()=>{
-  try {
-    db=await openDB();state=await readDB()||emptyState();
-    cloudBaseline=snapshotEntities(cloudEntities());
-    render();
-  }catch(e){notify('Local storage is unavailable. Enable browser storage or open this site in another browser.');}
-})();
