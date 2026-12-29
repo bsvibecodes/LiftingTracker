@@ -434,7 +434,7 @@ async function syncSets() {
         data.push({range:rangeName(tab,'A'+row+(accessory?':E':':D')+row),values:[[date,Number(x.w),Number(x.r),1,...(accessory?[x.n]:[])]]});
         if(!accessory) {
           data.push({range:rangeName(tab,'G'+row),values:[[!!x.top]]});
-          data.push({range:rangeName(tab,'I'+row),values:[[!!x.paused]]});
+          if(tab==='Bench')data.push({range:rangeName(tab,'H'+row),values:[[!!x.paused]]});
         }
       }
     }
@@ -691,13 +691,15 @@ async function chooseSheet(){
   }catch(e){notify(e.message||'Could not open Google Drive.');}
 }
 async function createSheet(){
+  if(state.settings.sheetId && !confirm('Create a new empty sheet and link it instead of “'+(state.settings.sheetName||'your current sheet')+'”?'))return;
   if(!await signedIn())return;
+  notify('Creating your sheet…');
   try{
     const response=await fetch('https://sheets.googleapis.com/v4/spreadsheets',{method:'POST',headers:{Authorization:'Bearer '+accessToken,'Content-Type':'application/json'},body:JSON.stringify({properties:{title:'Lifting Tracker'}})});
     const made=await response.json();
     if(!response.ok)throw new Error(made.error?.message||'Google Sheets request failed.');
     useSheet(made.spreadsheetId,'Lifting Tracker');
-    await ensureTabs(false);
+    await buildTemplate();
     notify('Created “Lifting Tracker” in your Google Drive.');
   }catch(e){notify('Could not finish setting up the sheet. '+e.message);}
 }
@@ -712,7 +714,7 @@ const mappingLabels = {
   protein:'Protein',carbs:'Carbs',fat:'Fat'
 };
 const mappingGroups = ['Bench','Front Squat','Back Squat','Deadlift','Accessories','Nutrition'];
-const fieldsFor = group => mappingFields[group==='Nutrition'?'nutrition':group==='Accessories'?'accessory':'lift'];
+const fieldsFor = group => mappingFields[group==='Nutrition'?'nutrition':group==='Accessories'?'accessory':'lift'].filter(f=>f!=='paused'||group==='Bench'||group==='Accessories');
 const requiredFor = group => group==='Nutrition'?['date']:group==='Accessories'?['date','weight','reps','exercise']:['date','weight','reps'];
 function columnName(index) {
   let result='';
@@ -819,7 +821,7 @@ async function mappedWrites(group,values,existingDate) {
 async function syncMappedSets(pending) {
   notify('Sending sets to your mapped tabs…');
   try {
-    const data=[], nextRows=new Map();
+    const data=[], nextRows=new Map(), formulaColumns=new Map();
     for(const {x,date} of pending) {
       const group=liftGroup(x.n);
       const tab=group===fs?'Front Squat':group==='Back squat'?'Back Squat':group==='Bench'?'Bench':group==='Deadlift'?'Deadlift':'Accessories';
@@ -827,15 +829,20 @@ async function syncMappedSets(pending) {
       if(!config?.tab)throw new Error('No tab mapped for '+tab+'.');
       let row=nextRows.get(config.tab);
       if(row===undefined) {
-        const max=Math.max(...Object.values(config.columns).filter(Boolean).map(columnIndex));
-        const rows=await readRange(config.tab,'A:'+columnName(max));
+        const w=config.columns.weight, rows=await readRange(config.tab,w+':'+w);
         row=Math.max(rows.length+1,state.settings.sheetMapping.headerRow+1);
+      }
+      if(!formulaColumns.has(config.tab)) {
+        const first=state.settings.sheetMapping.headerRow+1;
+        const q=encodeURIComponent(rangeName(config.tab,'A'+first+':Z'+first));
+        const top=(await sheetsAPI('/values/'+q+'?valueRenderOption=FORMULA')).values?.[0]||[];
+        formulaColumns.set(config.tab,new Set(top.map((v,i)=>String(v).startsWith('=')?columnName(i):null).filter(Boolean)));
       }
       nextRows.set(config.tab,row+1);
       const values={date,weight:Number(x.w),reps:Number(x.r),sets:1,e1rm:estimate(x.w,x.r),
-        volume:Number(x.w)*Number(x.r),top:!!x.top,paused:!!x.paused,notes:x.notes||'',exercise:x.n};
+        volume:Number(x.w)*Number(x.r),top:!!x.top,paused:tab==='Bench'||tab==='Accessories'?!!x.paused:undefined,notes:x.notes||'',exercise:x.n};
       for(const [field,col] of Object.entries(config.columns)) {
-        if(col&&values[field]!==undefined&&values[field]!==null)
+        if(col&&!formulaColumns.get(config.tab).has(col)&&values[field]!==undefined&&values[field]!==null)
           data.push({range:rangeName(config.tab,col+row),values:[[values[field]]]});
       }
     }
@@ -851,17 +858,68 @@ async function syncMappedBody(date,entry) {
     notify('Daily entry sent to your mapped tab.');
   }catch(e){notify('Could not confirm the daily sync. Check your sheet. '+e.message);}
 }
-async function ensureTabs(ask){
-  const lift=['Date','Weight','Reps','Sets','e1RM','Volume','Top Set','','Paused','Notes'];
-  const tabs={Bench:lift,'Front Squat':lift,'Back Squat':lift,Deadlift:lift,
-    Accessories:['Date','Weight','Reps','Sets','Exercise','Notes','Top Set','Date helper','Paused'],
-    Nutrition:['Date','Morning Weight','Calories','Protein','Carbs','Fat']};
+// Builds a blank copy of the Strength Tracker layout in a newly created spreadsheet.
+async function buildTemplate(){
+  const lifts=['Back Squat','Front Squat','Bench','Deadlift'];
+  const titles=['Dashboard',...lifts,'Nutrition','Accessories'];
+  const id=title=>titles.indexOf(title)+1;
+  const area=(sheetId,r0,r1,c0,c1)=>({sheetId,startRowIndex:r0,endRowIndex:r1,startColumnIndex:c0,endColumnIndex:c1});
+  const cell=v=>v===''?{}:{userEnteredValue:String(v).startsWith('=')?{formulaValue:v}:{stringValue:v}};
+  const write=(sheetId,rowIndex,columnIndex,rows)=>({updateCells:{start:{sheetId,rowIndex,columnIndex},rows:rows.map(r=>({values:r.map(cell)})),fields:'userEnteredValue'}});
+  const format=(range,userEnteredFormat,fields)=>({repeatCell:{range,cell:{userEnteredFormat},fields:'userEnteredFormat.'+fields}});
+  const number=(range,pattern,type='NUMBER')=>format(range,{numberFormat:{type,pattern}},'numberFormat');
+  const dates=(sheetId,col)=>number(area(sheetId,1,1000,col,col+1),'m/d/yy','DATE');
+
   const meta=await sheetsAPI('?fields=sheets.properties');
-  const have=new Set(meta.sheets.map(x=>x.properties.title));
-  const missing=Object.keys(tabs).filter(t=>!have.has(t));
-  if(!missing.length || (ask && !confirm('Add these tabs to your sheet: '+missing.join(', ')+'?')))return;
-  await sheetsAPI(':batchUpdate','POST',{requests:missing.map(title=>({addSheet:{properties:{title}}}))});
-  await sheetsAPI('/values:batchUpdate','POST',{valueInputOption:'RAW',data:missing.map(t=>({range:rangeName(t,'A1'),values:[tabs[t]]}))});
+  const requests=titles.map((title,index)=>({addSheet:{properties:{sheetId:id(title),title,index,gridProperties:{rowCount:1000,columnCount:26,frozenRowCount:title==='Dashboard'?1:0}}}}));
+  for(const s of meta.sheets)requests.push({deleteSheet:{sheetId:s.properties.sheetId}});
+
+  const e1rm='=ARRAYFORMULA(IF(B2:B="","",IF(B2:B="DELOAD","",IF(C2:C="","",IF(C2:C=0,"",IF(C2:C=1,B2:B,IF(C2:C<=10,B2:B*((1+C2:C/30)+(36/(37-C2:C))+C2:C^0.1)/3,IF(C2:C<=15,(100*B2:B)/(52.2+41.9*EXP(-0.055*C2:C)),""))))))))';
+  const volume='=ARRAYFORMULA(IF(B2:B="","",IF(B2:B="DELOAD","",B2:B*C2:C*D2:D)))';
+  const fill='=ARRAYFORMULA(IF(E2:E="","",SCAN("",A2:A,LAMBDA(p,c,IF(c="",p,c)))))';
+  for(const tab of lifts){
+    const s=id(tab), bench=tab==='Bench', end=bench?10:9;  // only Bench has a Paused column
+    requests.push(
+      write(s,0,0,[['Date','Weight','Reps','Sets','="e1RM: " & ROUND(MAX(E2:E))','Volume','Top Set',...(bench?['Paused']:[]),'Notes','Date']]),
+      write(s,1,4,[[e1rm,volume]]), write(s,1,end-1,[[fill]]),
+      {setDataValidation:{range:area(s,1,1000,6,bench?8:7),rule:{condition:{type:'BOOLEAN'}}}},
+      dates(s,0), dates(s,end-1), number(area(s,0,1000,4,5),'0'),
+      format(area(s,0,1000,end-1,end),{textFormat:{foregroundColorStyle:{rgbColor:{red:1,green:1,blue:1}}}},'textFormat.foregroundColorStyle'),
+      {setBasicFilter:{filter:{range:area(s,0,1000,0,end)}}});
+    const source=col=>({sourceRange:{sources:[area(s,0,1000,col,col+1)]}});
+    requests.push({addChart:{chart:{spec:{title:tab+' Progression',fontName:'Roboto',hiddenDimensionStrategy:'SKIP_HIDDEN_ROWS_AND_COLUMNS',
+      basicChart:{chartType:'LINE',headerCount:1,axis:[{position:'BOTTOM_AXIS',title:'Date'},{position:'LEFT_AXIS',title:'e1RM'}],
+        domains:[{domain:source(end-1)}],series:[{series:source(4),targetAxis:'LEFT_AXIS'}]}},
+      position:{overlayPosition:{anchorCell:{sheetId:s,rowIndex:0,columnIndex:end},widthPixels:641,heightPixels:396}}}}});
+  }
+
+  const summary=tab=>{
+    const t="'"+tab+"'!", col=c=>t+c+'2:'+c, tops=c=>'FILTER('+col(c)+','+col('G')+'=TRUE)';
+    const best='MATCH(MAX('+tops('E')+'),'+tops('E')+',0)';
+    const filled='LOOKUP(ROW('+col('A')+'),ROW('+col('A')+')/('+col('A')+'<>""),'+col('A')+')';
+    const last='MAX(FILTER('+col('A')+',ISNUMBER('+col('F')+')))', monday=last+'-WEEKDAY('+last+',2)';
+    return [tab,'=MAX('+t+'E:E)',
+      '=IFERROR(INDEX('+tops('B')+','+best+')&" × "&INDEX('+tops('C')+','+best+'),"")',
+      '=IFERROR(SUM(FILTER('+col('F')+','+filled+'>='+monday+'+1,'+filled+'<='+monday+'+7)),0)'];
+  };
+  const dash=id('Dashboard');
+  requests.push(
+    write(dash,0,0,[['Lift','Best e1RM','Best Top Set','Weekly Volume'],...lifts.map(summary)]),
+    write(dash,6,0,[
+      ['Current BW','=IFERROR(INDEX(FILTER(Nutrition!B2:B,ISNUMBER(Nutrition!B2:B)),COUNT(Nutrition!B2:B)),"")'],
+      ['3 Lift Total','=B2+B4+B5'],
+      ['DOTS','=IFERROR(LET(bw,B7*0.453592,total,B8*0.453592,coeff,500/((-0.000001093*(bw^4))+(0.0007391293*(bw^3))-(0.1918759221*(bw^2))+(24.0900756*bw)-307.75076),total*coeff),"")']]),
+    number(area(dash,1,8,1,2),'0'), number(area(dash,8,9,1,2),'0.00'),
+    ...[100,107,118,134].map((pixelSize,i)=>({updateDimensionProperties:{range:{sheetId:dash,dimension:'COLUMNS',startIndex:i,endIndex:i+1},properties:{pixelSize},fields:'pixelSize'}})),
+    write(id('Nutrition'),0,0,[['Date','Morning Weight','Calories','Protein','Carbs','Fat']]), dates(id('Nutrition'),0),
+    write(id('Accessories'),0,0,[['Date','Weight','Reps','Sets','Exercise','Notes','Top Set','Date helper','Paused']]), dates(id('Accessories'),0));
+  await sheetsAPI(':batchUpdate','POST',{requests});
+
+  // The Dashboard table is styling only, so a failure here leaves a working sheet.
+  const rgb=(red,green,blue)=>({rgbColor:{red,green,blue}});
+  await sheetsAPI(':batchUpdate','POST',{requests:[{addTable:{table:{name:'Strength_Training_Metrics',range:area(dash,0,9,0,4),
+    rowsProperties:{headerColorStyle:rgb(.208,.408,.329),firstBandColorStyle:rgb(1,1,1),secondBandColorStyle:rgb(.965,.973,.976)},
+    columnProperties:['Lift','Best e1RM','Best Top Set','Weekly Volume'].map((columnName,columnIndex)=>({columnIndex,columnName}))}}}]}).catch(e=>console.warn(e));
 }
 
 // Merge cloud data into this device; the newer edit of each set or day wins.
