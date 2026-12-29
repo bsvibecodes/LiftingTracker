@@ -23,7 +23,7 @@ const days = Object.keys(P);
 const dayNames = {Mon:'Monday',Tue:'Tuesday',Wed:'Wednesday',Thu:'Thursday',Fri:'Friday',Sat:'Saturday',Sun:'Sunday'};
 const pages = ['Train','Body','Progress','History','Settings'];
 const icons = {Train:'▦',Body:'◉',Progress:'↗',History:'◷',Settings:'⚙'};
-let page = 'Train', date = localDate(), day = ['Mon','Mon','Tue','Wed','Fri','Fri','Sat'][new Date().getDay()];
+let page = 'Train', date = localDate(), day = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][new Date().getDay()];
 let db, state, writeChain = Promise.resolve(), timerEnd = 0, restSeconds = 240, installPrompt;
 let accessToken = '', tokenExpires = 0, googleLoading;
 let cloudBaseline = new Map(), cloudTimer, cloudBusy = false, cloudAgain = false, cloudMessage = '';
@@ -130,14 +130,24 @@ function previous(name) {
 function train() {
   hero('WORKOUT LOG','Training','Log your sets, take a rest, and review your session.');
   const switcher=el('nav',null,$('view'),'days');switcher.setAttribute('aria-label','Training days');
-  for(const d of days) {
-    const b=button(d,switcher,()=>{day=d;notify('');render();});
-    b.setAttribute('aria-pressed',String(day===d)); b.title=dayNames[d]+' · '+P[d][0];
+  for(const d of WEEK) {
+    const label=P[d]?.[0]||'Rest';
+    const b=button(d+' · '+label,switcher,()=>{
+      const selected=new Date(date+'T12:00:00');
+      selected.setDate(selected.getDate()+WEEK.indexOf(d)-(selected.getDay()+6)%7);
+      date=localDate(selected);day=d;notify('');render();
+    });
+    b.setAttribute('aria-pressed',String(day===d)); b.title=dayNames[d]+' · '+label;
   }
   const dateLine=el('div',null,$('view'),'heading-row');
   const df=field(dateLine,'Session date','date',date);
-  df.onchange=()=>{if(df.value){date=df.value;render();}};
-  el('p',P[day][0]+' day',dateLine,'muted');
+  df.onchange=()=>{if(df.value){date=df.value;day=WEEK[(new Date(date+'T12:00:00').getDay()+6)%7];render();}};
+  el('p',P[day]?P[day][0]+' day':'Rest day',dateLine,'muted');
+  if(!P[day]){
+    const rest=card($('view'),dayNames[day]+' · Rest');
+    el('p','This is a rest day in your saved workout program.',rest,'muted');
+    return;
+  }
   const layout=el('div',null,$('view'),'workspace section-gap');
   const stack=el('div',null,layout,'stack');
   const support=el('aside',null,layout,'stack support');
@@ -630,11 +640,10 @@ async function cloudSync() {
 const WEEK=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
 const DEFAULT_PROGRAM=structuredClone(P);
 function applyProgram(){
-  const plan=state.program||DEFAULT_PROGRAM;
+  const plan=state.program??DEFAULT_PROGRAM;
   for(const d of Object.keys(P))delete P[d];
   for(const d of WEEK)if(plan[d])P[d]=plan[d];
   days.length=0;days.push(...Object.keys(P));
-  if(!P[day])day=days[0];
 }
 const planText=list=>list.map(ex=>{
   const groups=[];
@@ -1042,7 +1051,7 @@ async function start(){
     db=await openDB();
     state={...emptyState(),...await readDB()};
     applyProgram();
-    const todayCode=WEEK[(new Date().getDay()+6)%7];if(P[todayCode])day=todayCode;
+    day=WEEK[(new Date().getDay()+6)%7];
     render();
     window.workspaceReady=true;
     window.dispatchEvent(new Event('workspace-ready'));
