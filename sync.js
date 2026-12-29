@@ -9,7 +9,7 @@ import {
 import {
   initializeFirestore,
   persistentLocalCache,
-  persistentMultipleTabManager,
+  persistentSingleTabManager,
   doc,
   getDoc,
   setDoc,
@@ -21,7 +21,8 @@ const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const provider = new GoogleAuthProvider();
 export const db = initializeFirestore(app, {
-  localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
+  localCache: persistentLocalCache({ tabManager: persistentSingleTabManager() }),
+  experimentalAutoDetectLongPolling: true
 });
 
 export function signIn() {
@@ -38,6 +39,7 @@ const syncDetail = document.getElementById("sync-detail");
 
 let unsubscribe = null;
 let applyingRemote = false;
+let initialSyncDone = false;
 let saveTimer = null;
 let lastSyncedSnapshot = "";
 
@@ -50,8 +52,18 @@ function readAllLocal() {
   const out = {};
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
-    if (!key || key.startsWith("firebase:")) continue;
-    out[key] = localStorage.getItem(key);
+    if (
+      !key ||
+      key.startsWith("firebase:") ||
+      key.startsWith("WORKBOX") ||
+      key.startsWith("sw-")
+    ) {
+      continue;
+    }
+    const val = localStorage.getItem(key);
+    if (typeof val === "string" && val.length < 500_000) {
+      out[key] = val;
+    }
   }
   return out;
 }
@@ -86,23 +98,36 @@ async function flushToCloud(uid) {
   }
 
   setStatus("Syncing...", "Saving to cloud");
-  const ref = doc(db, "users", uid, "workspace", "state");
-  await setDoc(ref, { items, updatedAt: Date.now() }, { merge: true });
-  lastSyncedSnapshot = serialized;
-  setStatus("Synced", auth.currentUser?.email || "Cloud active");
+  try {
+    const ref = doc(db, "users", uid, "workspace", "state");
+    await setDoc(ref, { items, updatedAt: Date.now() }, { merge: true });
+    lastSyncedSnapshot = serialized;
+    setStatus("Synced", auth.currentUser?.email || "Cloud active");
+  } catch (err) {
+    console.error("Firestore setDoc error:", err);
+    setStatus("Sync error", err?.code || err?.message || "Write blocked");
+  }
 }
 
 function scheduleCloudSave(uid) {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    flushToCloud(uid).catch(() => setStatus("Sync error", "Saved locally"));
+    flushToCloud(uid).catch((err) => {
+      console.error("Scheduled sync error:", err);
+      setStatus("Sync error", "Saved locally");
+    });
   }, 400);
 }
 
 const originalSetItem = localStorage.setItem.bind(localStorage);
 localStorage.setItem = function (key, value) {
   originalSetItem(key, value);
-  if (!applyingRemote && auth.currentUser && !String(key).startsWith("firebase:")) {
+  if (
+    initialSyncDone &&
+    !applyingRemote &&
+    auth.currentUser &&
+    !String(key).startsWith("firebase:")
+  ) {
     scheduleCloudSave(auth.currentUser.uid);
   }
 };
@@ -115,7 +140,7 @@ authBtn?.addEventListener("click", async () => {
     try {
       await signIn();
     } catch (err) {
-      setStatus("Sign-in failed", err.message || "Try again");
+      setStatus("Sign-in failed", err?.message || "Try again");
     }
   }
 });
@@ -126,6 +151,7 @@ onAuthStateChanged(auth, async (user) => {
     unsubscribe = null;
   }
   clearTimeout(saveTimer);
+  initialSyncDone = false;
 
   if (!user) {
     lastSyncedSnapshot = "";
@@ -137,22 +163,41 @@ onAuthStateChanged(auth, async (user) => {
   if (authBtn) authBtn.textContent = "Sign out";
   setStatus("Syncing...", "Checking cloud data");
 
-  const ref = doc(db, "users", user.uid, "workspace", "state");
-  const snap = await getDoc(ref);
+  try {
+    const ref = doc(db, "users", user.uid, "workspace", "state");
+    const snap = await getDoc(ref);
 
-  if (!snap.exists()) {
-    await flushToCloud(user.uid);
-  } else if (snap.data()?.items) {
-    writeAllLocal(snap.data().items);
-    setStatus("Synced", user.email || "Cloud active");
-  }
-
-  unsubscribe = onSnapshot(ref, (docSnap) => {
-    if (!docSnap.exists() || docSnap.metadata.hasPendingWrites) return;
-    const items = docSnap.data()?.items;
-    if (items) {
-      writeAllLocal(items);
+    if (!snap.exists()) {
+      await flushToCloud(user.uid);
+    } else {
+      const items = snap.data()?.items;
+      if (items) {
+        writeAllLocal(items);
+      } else {
+        lastSyncedSnapshot = JSON.stringify(readAllLocal());
+      }
       setStatus("Synced", user.email || "Cloud active");
     }
-  });
+
+    initialSyncDone = true;
+
+    unsubscribe = onSnapshot(
+      ref,
+      (docSnap) => {
+        if (!docSnap.exists() || docSnap.metadata.hasPendingWrites) return;
+        const items = docSnap.data()?.items;
+        if (items) {
+          writeAllLocal(items);
+          setStatus("Synced", user.email || "Cloud active");
+        }
+      },
+      (err) => {
+        console.error("Firestore watch error:", err);
+        setStatus("Sync error", err?.code || "Watch failed");
+      }
+    );
+  } catch (err) {
+    console.error("Initial sync error:", err);
+    setStatus("Sync error", err?.code || err?.message || "Check rules");
+  }
 });
