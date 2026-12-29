@@ -547,6 +547,16 @@ async function readCloudEvents() {
   }
   return events;
 }
+// App Sync is for the app, not the person: keep it hidden and warn before edits.
+async function lockSyncTab() {
+  const meta=await sheetsAPI('?fields=sheets(properties,protectedRanges)');
+  const tab=meta.sheets.find(s=>s.properties.title==='App Sync');
+  if(!tab)return;
+  const {sheetId,hidden}=tab.properties, requests=[];
+  if(!hidden)requests.push({updateSheetProperties:{properties:{sheetId,hidden:true},fields:'hidden'}});
+  if(!tab.protectedRanges?.length)requests.push({addProtectedRange:{protectedRange:{range:{sheetId},description:'Used by the app. Do not edit.',warningOnly:true}}});
+  if(requests.length)await sheetsAPI(':batchUpdate','POST',{requests});
+}
 async function ensureCloudTab() {
   const meta=await sheetsAPI('?fields=sheets.properties');
   if(meta.sheets.some(s=>s.properties.title==='App Sync')) {
@@ -595,6 +605,7 @@ async function cloudSync() {
   cloudBusy=true;
   try {
     await ensureCloudTab();
+    await lockSyncTab().catch(e=>console.warn(e));
     const remote=await readCloudEvents();
     const latestByKey=new Map();
     for(const e of remote.values())if(newer(e,latestByKey.get(e.key)))latestByKey.set(e.key,e);
