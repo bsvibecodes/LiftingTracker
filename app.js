@@ -23,7 +23,7 @@ const days = Object.keys(P);
 const dayNames = {Mon:'Monday',Tue:'Tuesday',Wed:'Wednesday',Thu:'Thursday',Fri:'Friday',Sat:'Saturday',Sun:'Sunday'};
 const pages = ['Train','Body','Progress','History','Settings'];
 const icons = {Train:'▦',Body:'◉',Progress:'↗',History:'◷',Settings:'⚙'};
-let page = 'Train', date = localDate(), day = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][new Date().getDay()];
+let page = 'Train', date = localDate(), day = ['Mon','Mon','Tue','Wed','Fri','Fri','Sat'][new Date().getDay()];
 let db, state, writeChain = Promise.resolve(), timerEnd = 0, restSeconds = 240, installPrompt;
 let accessToken = '', tokenExpires = 0, googleLoading;
 let cloudBaseline = new Map(), cloudTimer, cloudBusy = false, cloudAgain = false, cloudMessage = '';
@@ -106,10 +106,7 @@ function render() {
 }
 function variantName(ex,s) {
   if(ex.n===flat) return s.variants.bench==='paused' ? pb : flat;
-  if(ex.n===fs||/^back squat$/i.test(ex.n)) {
-    const variant=s.variants.squat||(ex.n===fs?'front':'back');
-    return variant==='back'?'Back squat':fs;
-  }
+  if(ex.n===fs) return s.variants.squat==='back' ? 'Back squat' : fs;
   return ex.n;
 }
 function liftGroup(name) {
@@ -133,25 +130,14 @@ function previous(name) {
 function train() {
   hero('WORKOUT LOG','Training','Log your sets, take a rest, and review your session.');
   const switcher=el('nav',null,$('view'),'days');switcher.setAttribute('aria-label','Training days');
-  for(const d of WEEK) {
-    if(!P[d]?.[1]?.length)continue;
-    const label=P[d][0];
-    const b=button(dayNames[d]+' · '+label,switcher,()=>{
-      const selected=new Date(date+'T12:00:00');
-      selected.setDate(selected.getDate()+WEEK.indexOf(d)-(selected.getDay()+6)%7);
-      date=localDate(selected);day=d;notify('');render();
-    });
-    b.setAttribute('aria-pressed',String(day===d)); b.title=dayNames[d]+' · '+label;
+  for(const d of days) {
+    const b=button(d,switcher,()=>{day=d;notify('');render();});
+    b.setAttribute('aria-pressed',String(day===d)); b.title=dayNames[d]+' · '+P[d][0];
   }
   const dateLine=el('div',null,$('view'),'heading-row');
   const df=field(dateLine,'Session date','date',date);
-  df.onchange=()=>{if(df.value){date=df.value;day=WEEK[(new Date(date+'T12:00:00').getDay()+6)%7];render();}};
-  el('p',P[day]?P[day][0]+' day':'Rest day',dateLine,'muted');
-  if(!P[day]){
-    const rest=card($('view'),dayNames[day]+' · Rest');
-    el('p','This is a rest day in your saved workout program.',rest,'muted');
-    return;
-  }
+  df.onchange=()=>{if(df.value){date=df.value;render();}};
+  el('p',P[day][0]+' day',dateLine,'muted');
   const layout=el('div',null,$('view'),'workspace section-gap');
   const stack=el('div',null,layout,'stack');
   const support=el('aside',null,layout,'stack support');
@@ -164,11 +150,11 @@ function train() {
     const ranges=[...new Set(ex.s.map(t=>t.r))];
     el('p',ex.s.length+' sets · '+ranges.join(' then ')+' reps',title);
     if(ex.n===fl) el('p','Kelso shrugs are your finisher on each set.',c,'muted');
-    if(ex.n===flat || ex.n===fs || /^back squat$/i.test(ex.n)) {
+    if(ex.n===flat || ex.n===fs) {
       const choices=ex.n===flat ? [['touch','Touch and go'],['paused','Competition paused']] : [['front','Front squat'],['back','Back squat']];
       const chips=el('div',null,c,'chips');
       for(const [value,label] of choices) {
-        const current=ex.n===flat?(s.variants.bench||'touch'):(s.variants.squat||(ex.n===fs?'front':'back'));
+        const current=ex.n===flat?(s.variants.bench||'touch'):(s.variants.squat||'front');
         button(label,chips,()=>{
           if(ex.n===flat)s.variants.bench=value;else s.variants.squat=value;
           persist();render();
@@ -419,63 +405,153 @@ const readRange = async (sheet,range) => {
 };
 const ACCESSORY_HEADER=['Date','Exercise','Weight','Reps','Sets','Notes'];
 const boldHeader=sheetId=>({repeatCell:{range:{sheetId,startRowIndex:0,endRowIndex:1},cell:{userEnteredFormat:{textFormat:{bold:true}}},fields:'userEnteredFormat.textFormat.bold'}});
-// Combine matching sets within the same workout date and exercise.
-function groupedSheetSets(pending,groupFor) {
-  const grouped=new Map();
-  for(const {x,date} of pending) {
-    const group=groupFor(x),weight=Number(x.w),reps=Number(x.r);
-    const key=JSON.stringify([date,group,x.n,weight,reps]);
-    let entry=grouped.get(key);
-    if(!entry) {
-      entry={group,values:{date,exercise:x.n,weight,reps,sets:0,e1rm:estimate(weight,reps),volume:0,
-        top:group==='Accessories'?undefined:false,paused:group==='Bench'?false:undefined,notes:''}};
-      grouped.set(key,entry);
-    }
-    const v=entry.values;
-    v.sets++;v.volume=weight*reps*v.sets;
-    if(group!=='Accessories')v.top=v.top||!!x.top;
-    if(group==='Bench')v.paused=v.paused||!!x.paused;
-    const note=String(x.notes||'').trim();
-    if(note&&!v.notes.split('\n').includes(note))v.notes+=(v.notes?'\n':'')+note;
+// Writes into the person's own layout: finds tabs and columns by their headers and only fills empty cells.
+const TAB_NAMES={Bench:['bench','benchpress','flatbench'],'Front Squat':['frontsquat','frontsquats'],'Back Squat':['backsquat','backsquats','squat','squats'],
+  Deadlift:['deadlift','deadlifts'],Accessories:['accessories','accessory','assistance'],Nutrition:['nutrition','diet','macros','bodyweight']};
+const HEADER_NAMES={date:['date','sessiondate','day'],exercise:['exercise','exercisename','movement','lift'],weight:['weight','load','lbs','lb','kg','pounds','morningweight','bodyweight'],
+  reps:['reps','rep','repetitions'],sets:['sets','set','setcount'],e1rm:['e1rm','1rm','estimated1rm','est1rm'],volume:['volume','tonnage'],top:['topset','top'],paused:['paused','pause'],
+  notes:['notes','note','comments','comment'],calories:['calories','kcal','cals'],protein:['protein'],carbs:['carbs','carbohydrates'],fat:['fat','fats']};
+const cleanName=v=>String(v??'').toLowerCase().replace(/\(.*?\)/g,'').replace(/[^a-z0-9]/g,'');
+const blank=v=>v===undefined||v===null||v===''||v===false;
+const groupOf=name=>{const g=liftGroup(name);return g===fs?'Front Squat':g==='Back squat'?'Back Squat':g==='Bench'||g==='Deadlift'?g:'Accessories';};
+const headerColumns=row=>Object.fromEntries(Object.entries(HEADER_NAMES).map(([f,names])=>[f,row.findIndex(h=>names.includes(cleanName(h)))]).filter(([,i])=>i>=0));
+function findHeader(grid,needed){
+  for(let i=0;i<Math.min(grid.length,20);i++){const cols=headerColumns(grid[i]||[]);if(needed(cols))return {header:i,cols};}
+  return null;
+}
+async function openBook(){
+  const meta=await sheetsAPI('?fields=sheets.properties');
+  const tabs=new Map(meta.sheets.map(s=>[s.properties.title,s.properties])), grids=new Map();
+  const grid=async title=>{
+    if(!grids.has(title))grids.set(title,(await sheetsAPI('/values/'+encodeURIComponent("'"+title.replace(/'/g,"''")+"'")+'?valueRenderOption=FORMULA')).values||[]);
+    return grids.get(title);
+  };
+  return {tabs,grid};
+}
+// Returns where a category lives, or null when the sheet has nowhere for it.
+async function locate(book,group){
+  const food=group==='Nutrition';
+  const needed=food?c=>'date' in c&&['weight','calories','protein'].some(f=>f in c)
+    :c=>'date' in c&&'weight' in c&&'reps' in c&&(group!=='Accessories'||'exercise' in c);
+  const saved=state.settings.sheetMapping?.groups?.[group];
+  if(saved?.tab){
+    if(!book.tabs.has(saved.tab))throw new Error('The tab “'+saved.tab+'” is gone. Redo Match my sheet layout.');
+    const grid=await book.grid(saved.tab), header=state.settings.sheetMapping.headerRow-1, found=headerColumns(grid[header]||[]);
+    const cols=Object.fromEntries(Object.entries(saved.columns).filter(([,c])=>c).map(([f,c])=>[f,columnIndex(c)]));
+    for(const [f,i] of Object.entries(cols))if(Object.entries(found).some(([other,j])=>j===i&&other!==f))throw new Error('Columns on “'+saved.tab+'” have moved. Redo Match my sheet layout.');
+    return {tab:saved.tab,grid,header,cols};
   }
-  return [...grouped.values()];
+  const named=[...book.tabs.keys()].filter(t=>TAB_NAMES[group].includes(cleanName(t)));
+  for(const tab of named){const grid=await book.grid(tab), hit=findHeader(grid,needed);if(hit)return {tab,grid,...hit};}
+  if(named.length)throw new Error('Could not read the headers on “'+named[0]+'”. Use Match my sheet layout.');
+  if(food)return null;
+  // One combined log with an Exercise column also works.
+  const logs=[];
+  for(const tab of book.tabs.keys()){
+    if(tab==='App Sync'||Object.values(TAB_NAMES).some(n=>n.includes(cleanName(tab))))continue;
+    const grid=await book.grid(tab), hit=findHeader(grid,c=>'date' in c&&'exercise' in c&&'weight' in c&&'reps' in c);
+    if(hit)logs.push({tab,grid,...hit});
+  }
+  if(logs.length>1)throw new Error('Several tabs could hold '+group+'. Choose one in Match my sheet layout.');
+  return logs[0]||null;
+}
+// Columns that hold formulas are never written to.
+function formulaColumns({grid,header,cols}){
+  return new Set(Object.values(cols).filter(i=>/^=.*(ARRAYFORMULA|\{)/i.test(String(grid[header]?.[i]??''))||grid.slice(header+1).some(r=>String(r?.[i]??'').startsWith('='))));
+}
+async function places(groups){
+  let book=await openBook();const found=new Map(), missing=[];
+  for(const g of groups){const p=await locate(book,g);if(p)found.set(g,p);else missing.push(g);}
+  if(missing.length){
+    if(!confirm('Your sheet has no place for: '+missing.join(', ')+'. Add new tabs for these? Your existing tabs stay as they are.'))return null;
+    for(const g of missing){
+      const header=g==='Nutrition'?['Date','Weight','Calories','Protein','Carbs','Fat']:['Date','Exercise','Weight','Reps','Sets','Top Set',...(g==='Bench'?['Paused']:[]),'Notes'];
+      if(g==='Accessories')header.splice(5,1);
+      const added=await sheetsAPI(':batchUpdate','POST',{requests:[{addSheet:{properties:{title:g}}}]});
+      await sheetsAPI('/values:batchUpdate','POST',{valueInputOption:'RAW',data:[{range:rangeName(g,'A1'),values:[header]}]});
+      await sheetsAPI(':batchUpdate','POST',{requests:[boldHeader(added.replies[0].addSheet.properties.sheetId)]});
+    }
+    book=await openBook();
+    for(const g of missing)found.set(g,await locate(book,g));
+  }
+  return {book,found};
+}
+async function writeCells(book,data,lastRows){
+  const requests=[];
+  for(const [tab,row] of lastRows){
+    const p=book.tabs.get(tab), have=p.gridProperties?.rowCount||1000;
+    if(row>have)requests.push({appendDimension:{sheetId:p.sheetId,dimension:'ROWS',length:row-have}});
+  }
+  if(requests.length)await sheetsAPI(':batchUpdate','POST',{requests});
+  await sheetsAPI('/values:batchUpdate','POST',{valueInputOption:'USER_ENTERED',data});
+}
+function lastUsedRow({grid,header,cols},keys,skip){
+  let last=header;
+  const used=keys.map(k=>cols[k]).filter(i=>i!==undefined&&!skip.has(i));
+  for(let i=header+1;i<grid.length;i++)if(used.some(c=>!blank(grid[i]?.[c])))last=i;
+  return last;
 }
 async function syncSets() {
   if(!await ensureGoogle())return;
   const pending=[];
   for(const s of Object.values(state.sessions))for(const x of Object.values(s.sets))
-    if(x.done&&!x.synced)pending.push({x,date:s.date});
+    if(x.done && !x.synced)pending.push({x,date:s.date,group:groupOf(x.n)});
   if(!pending.length){notify('There are no unsent sets.');return;}
-  if(!confirm('Add '+pending.length+' completed sets to your connected spreadsheet?'))return;
-  const groupFor=x=>{
-    const group=liftGroup(x.n);
-    return group==='Bench'?'Bench':group===fs?'Front Squat':group==='Back squat'?'Back Squat':group==='Deadlift'?'Deadlift':'Accessories';
-  };
-  notify('Checking the sheet layout…');
+  notify('Reading your sheet…');
   try {
-    const {catalog,mapping}=await resolveLayout([...new Set(pending.map(({x})=>groupFor(x)))]);
-    const entries=groupedSheetSets(pending,groupFor).sort((a,b)=>b.values.date.localeCompare(a.values.date));
-    await insertMappedRows(catalog,mapping,entries);
+    const where=await places([...new Set(pending.map(p=>p.group))]);
+    if(!where){notify('Nothing was sent.');return;}
+    const data=[], next=new Map(), lastRows=new Map(), plan=new Map();
+    for(const {x,date,group} of pending) {
+      const p=where.found.get(group), skip=formulaColumns(p);
+      const kg=p.cols.weight!==undefined&&/kg/i.test(String(p.grid[p.header]?.[p.cols.weight]??''));
+      const w=kg?Math.round(Number(x.w)*4.5359237)/10:Number(x.w);
+      const values={date,exercise:x.n,weight:w,reps:Number(x.r),sets:1,e1rm:estimate(w,x.r),volume:w*Number(x.r),
+        top:group==='Accessories'?undefined:!!x.top,paused:group==='Bench'?!!x.paused:undefined,notes:x.notes||undefined};
+      const writes=Object.entries(p.cols).filter(([f,i])=>!skip.has(i)&&values[f]!==undefined&&values[f]!==null);
+      let row=next.get(p.tab)??lastUsedRow(p,['date','exercise','weight','reps'],skip)+1;
+      while(writes.some(([,i])=>!blank(p.grid[row]?.[i])))row++;
+      next.set(p.tab,row+1);lastRows.set(p.tab,row+1);
+      if(!plan.has(p.tab))plan.set(p.tab,row+1);
+      for(const [f,i] of writes)data.push({range:rangeName(p.tab,columnName(i)+(row+1)),values:[[values[f]]]});
+    }
+    const summary=[...plan].map(([tab,row])=>'“'+tab+'” starting at row '+row).join(', ');
+    if(!confirm('Add '+pending.length+' completed sets to '+summary+'? Existing entries are not changed.')){notify('Nothing was sent.');return;}
+    await writeCells(where.book,data,lastRows);
     for(const {x} of pending){x.synced=true;x.at=Date.now();}
-    await persist();render();notify('Added '+pending.length+' sets. Existing rows were preserved.');
-  }catch(e){notify('Sync could not be confirmed. Check your sheet before retrying. '+e.message);}
+    await persist();render();notify('Added '+pending.length+' sets to '+[...plan.keys()].join(', ')+'.');
+  }catch(e){notify('Sync could not be confirmed. Check the sheet before retrying to avoid duplicates. '+e.message);}
 }
+const dayOf=v=>{
+  if(typeof v==='number')return new Date(Date.UTC(1899,11,30)+v*86400000).toISOString().slice(0,10);
+  const t=Date.parse(v);return /^\d{4}-\d{2}-\d{2}$/.test(v)?v:Number.isNaN(t)?'':localDate(new Date(t));
+};
 async function syncBody() {
   if(!await ensureGoogle())return;
   const entry=state.body[date];
-  if(!entry||!['weight','calories','protein','carbs','fat'].some(k=>entry[k]!==undefined)){
-    notify('Save a daily entry first.');return;
-  }
-  if(!confirm('Add this daily entry as a new row in your mapped Nutrition tab?'))return;
+  if(!entry||!Object.keys(entry).length){notify('Save a daily entry first.');return;}
   try {
-    const {catalog,mapping}=await resolveLayout(['Nutrition']);
-    const values={date};
-    for(const key of ['weight','calories','protein','carbs','fat'])if(entry[key]!==undefined)values[key]=entry[key];
-    await insertMappedRows(catalog,mapping,[{group:'Nutrition',values}]);
-    notify('Daily entry added as a new row.');
+    const where=await places(['Nutrition']);
+    if(!where){notify('Nothing was sent.');return;}
+    const p=where.found.get('Nutrition'), skip=formulaColumns(p);
+    let row=p.grid.findIndex((r,i)=>i>p.header&&dayOf(r?.[p.cols.date]??'')===date);
+    const isNew=row<0;
+    if(isNew)row=lastUsedRow(p,['date','weight','calories','protein','carbs','fat'],skip)+1;
+    const data=[];let kept=0;
+    const kg=/kg/i.test(String(p.grid[p.header]?.[p.cols.weight]??''));
+    for(const f of ['date','weight','calories','protein','carbs','fat']){
+      const i=p.cols[f];let v=f==='date'?date:entry[f];
+      if(i===undefined||skip.has(i)||v===undefined||v===''||v===null)continue;
+      if(f==='weight'&&kg)v=Math.round(Number(v)*4.5359237)/10;
+      if(!blank(p.grid[row]?.[i])){if(f!=='date')kept++;continue;}
+      data.push({range:rangeName(p.tab,columnName(i)+(row+1)),values:[[v]]});
+    }
+    if(!data.length){notify('Nothing new to add. Your sheet already has values for this date.');return;}
+    if(!confirm('Send this entry to “'+p.tab+'” row '+(row+1)+'? Only empty cells are filled.'))return;
+    await writeCells(where.book,data,new Map([[p.tab,row+1]]));
+    notify('Daily entry sent to “'+p.tab+'”.'+(kept?' Kept '+kept+' value(s) already there.':''));
   }catch(e){notify('Could not confirm the daily sync. Check your sheet. '+e.message);}
 }
-
 function cloudEntities() {
   const map=new Map(),key=(...parts)=>JSON.stringify(parts);
   if(state.seedHistory?.length)map.set(key('history'),state.seedHistory);
@@ -644,10 +720,11 @@ async function cloudSync() {
 const WEEK=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
 const DEFAULT_PROGRAM=structuredClone(P);
 function applyProgram(){
-  const plan=state.program??DEFAULT_PROGRAM;
+  const plan=state.program||DEFAULT_PROGRAM;
   for(const d of Object.keys(P))delete P[d];
   for(const d of WEEK)if(plan[d])P[d]=plan[d];
   days.length=0;days.push(...Object.keys(P));
+  if(!P[day])day=days[0];
 }
 const planText=list=>list.map(ex=>{
   const groups=[];
@@ -728,32 +805,19 @@ async function createSheet(){
     notify('Created “Lifting Tracker” in your Google Drive.');
   }catch(e){notify('Could not finish setting up the sheet. '+e.message);}
 }
-// Discover each tab's own header row and columns. Never assume the template
-// layout for an existing spreadsheet.
 const mappingFields = {
-  lift:['date','exercise','weight','reps','sets','e1rm','volume','top','paused','notes'],
+  lift:['date','weight','reps','sets','e1rm','volume','top','paused','notes'],
   accessory:['date','exercise','weight','reps','sets','notes'],
   nutrition:['date','weight','calories','protein','carbs','fat']
 };
 const mappingLabels = {
-  date:'Date',exercise:'Exercise',weight:'Weight',reps:'Reps',sets:'Sets',
-  e1rm:'e1RM',volume:'Volume',top:'Top Set',paused:'Paused',notes:'Notes',
-  calories:'Calories',protein:'Protein',carbs:'Carbs',fat:'Fat'
+  date:'Date',weight:'Weight',reps:'Reps',sets:'Sets',e1rm:'e1RM',volume:'Volume',
+  top:'Top Set',paused:'Paused',notes:'Notes',exercise:'Exercise',calories:'Calories',
+  protein:'Protein',carbs:'Carbs',fat:'Fat'
 };
-const mappingGroups=['Bench','Front Squat','Back Squat','Deadlift','Accessories','Nutrition'];
-const fieldsFor=g=>mappingFields[g==='Nutrition'?'nutrition':g==='Accessories'?'accessory':'lift']
-  .filter(f=>f!=='paused'||g==='Bench');
-const requiredFor=g=>g==='Nutrition'?['date']:g==='Accessories'?['date','exercise','weight','reps']:['date','weight','reps'];
-const normalizeHeader=v=>String(v??'').toLowerCase().replace(/[^a-z0-9]/g,'');
-const headerAliases={
-  date:['date','sessiondate','workoutdate','day'],
-  exercise:['exercise','exercisename','movement','lift','liftname'],
-  weight:['weight','weightlb','weightlbs','weightpounds','pounds','lbs','load','loadlb','morningweight','bodyweight','bw'],
-  reps:['reps','repetitions','rep'],sets:['sets','setcount','numberofsets'],
-  e1rm:['e1rm','estimated1rm','estimatedmax'],volume:['volume','totalvolume'],
-  top:['topset','top','istopset'],paused:['paused','pause'],notes:['notes','note','comments'],
-  calories:['calories','kcal'],protein:['protein','proteing'],carbs:['carbs','carbohydrates','carbsg'],fat:['fat','fatg']
-};
+const mappingGroups = ['Bench','Front Squat','Back Squat','Deadlift','Accessories','Nutrition'];
+const fieldsFor = group => mappingFields[group==='Nutrition'?'nutrition':group==='Accessories'?'accessory':'lift'].filter(f=>f!=='paused'||group==='Bench');
+const requiredFor = group => group==='Nutrition'?['date']:group==='Accessories'?['date','weight','reps','exercise']:['date','weight','reps'];
 function columnName(index) {
   let result='';
   for(let n=index+1;n>0;n=Math.floor((n-1)/26))result=String.fromCharCode(65+(n-1)%26)+result;
@@ -764,267 +828,96 @@ function columnIndex(name) {
   return [...name].reduce((n,c)=>n*26+c.charCodeAt(0)-64,0)-1;
 }
 function guessColumn(headers,field) {
-  const matches=headers.map((h,i)=>headerAliases[field]?.includes(normalizeHeader(h))?i:-1).filter(i=>i>=0);
-  return matches.length===1?columnName(matches[0]):'';
-}
-function detectHeader(rows,group,title='') {
-  let best=null;
-  for(let i=0;i<rows.length;i++) {
-    const columns=Object.fromEntries(fieldsFor(group).map(f=>[f,guessColumn(rows[i],f)]));
-    // The built-in lift template also has a trailing Date helper column.
-    if(!columns.date && titleMatches(title,group) && normalizeHeader(rows[i][0])==='date')columns.date='A';
-    if(requiredFor(group).some(f=>!columns[f]))continue;
-    if(group==='Nutrition'&&!['weight','calories','protein','carbs','fat'].some(f=>columns[f]))continue;
-    const score=Object.values(columns).filter(Boolean).length;
-    if(!best||score>best.score)best={headerRow:i+1,columns,score};
-  }
-  return best;
-}
-function titleMatches(title,group) {
-  const t=normalizeHeader(title).replace(/^(my|personal)/,'').replace(/(workout|training|strength)?(log|tracker|history)$/,'');
-  const names={
-    Bench:['bench','benchpress','flatbench','barbellbench'],
-    'Front Squat':['frontsquat','frontsquats','fs'],
-    'Back Squat':['backsquat','backsquats','squat','bs'],
-    Deadlift:['deadlift','deadlifts','dl'],
-    Accessories:['accessories','accessory','accessorywork','otherlifts'],
-    Nutrition:['nutrition','nutritionlog','nutritiontracker','nutritionandweight','bodyweight','dailylog']
-  };
-  return (names[group]||[]).includes(t);
-}
-async function layoutCatalog() {
-  const meta=await sheetsAPI('?fields=sheets.properties');
-  const tabs=meta.sheets.map(s=>s.properties).filter(t=>t.title!=='App Sync'&&t.gridProperties);
-  const catalog=[];
-  for(const tab of tabs) {
-    const width=Math.min(tab.gridProperties.columnCount,200);
-    const height=Math.min(tab.gridProperties.rowCount,100);
-    if(!width||!height)continue;
-    const rows=await readRange(tab.title,'A1:'+columnName(width-1)+height);
-    catalog.push({title:tab.title,sheetId:tab.sheetId,grid:tab.gridProperties,width,rows});
-  }
-  return catalog;
-}
-function suggestedMapping(catalog) {
-  const groups={};
-  for(const group of mappingGroups) {
-    const candidates=catalog.map(t=>({tab:t.title,match:detectHeader(t.rows,group,t.title)})).filter(x=>x.match);
-    const named=candidates.filter(c=>titleMatches(c.tab,group));
-    const shared=candidates.filter(c=>c.match.columns.exercise && !titleMatches(c.tab,'Dashboard') &&
-      /^(workout(log|s)?|training(log|s)?|lifting(log|tracker)?|exercise(log|s)?|log|workouts)$/i.test(normalizeHeader(c.tab)));
-    const chosen=named.length===1?named[0]:named.length===0&&group!=='Nutrition'&&shared.length===1?shared[0]:null;
-    if(chosen)groups[group]={tab:chosen.tab,headerRow:chosen.match.headerRow,columns:chosen.match.columns};
-  }
-  return {groups};
-}
-function validateMapping(mapping,catalog,needed=Object.keys(mapping.groups||{})) {
-  const used=new Map();
-  for(const group of needed) {
-    const entry=mapping.groups?.[group],tab=catalog.find(t=>t.title===entry?.tab);
-    if(!entry?.tab||!tab)throw new Error('Map a tab for '+group+' in Settings.');
-    const row=entry.headerRow||mapping.headerRow||1,cols=entry.columns||{};
-    if(!Number.isInteger(row)||row<1||row>100||!tab.rows[row-1])throw new Error('Check the header row for '+group+'.');
-    if(requiredFor(group).some(f=>!cols[f]))throw new Error('Map all required columns for '+group+'.');
-    const selected=Object.entries(cols).filter(([,c])=>c);
-    if(new Set(selected.map(([,c])=>c)).size!==selected.length)throw new Error('Two fields use the same column in '+group+'.');
-    for(const [field,col] of selected) {
-      const i=columnIndex(col),heading=tab.rows[row-1][i];
-      if(i<0||i>=tab.width||!String(heading??'').trim())throw new Error('Missing header for '+group+' '+field+'.');
-      if(entry.headers?.[field]!==undefined && normalizeHeader(entry.headers[field])!==normalizeHeader(heading))
-        throw new Error('Headers changed in '+entry.tab+'. Match your sheet layout again.');
-    }
-    const prev=used.get(entry.tab);
-    if(prev && (prev.row!==row||!cols.exercise||!prev.exercise||cols.exercise!==prev.exercise||cols.date!==prev.date))
-      throw new Error('Groups sharing '+entry.tab+' need the same header row and Exercise column.');
-    used.set(entry.tab,{row,exercise:cols.exercise,date:cols.date});
-  }
-}
-function stampHeaders(mapping,catalog) {
-  const copy=structuredClone(mapping);
-  for(const entry of Object.values(copy.groups)) {
-    if(!entry.tab)continue;
-    const tab=catalog.find(t=>t.title===entry.tab),row=entry.headerRow||copy.headerRow||1;
-    entry.headerRow=row;
-    entry.headers=Object.fromEntries(Object.entries(entry.columns).filter(([,c])=>c)
-      .map(([f,c])=>[f,tab.rows[row-1]?.[columnIndex(c)]]));
-  }
-  return copy;
+  const aliases={date:['date','sessiondate'],weight:['weight','weightlb','pounds','morningweight'],
+    reps:['reps','repetitions'],sets:['sets','setcount'],e1rm:['e1rm','estimated1rm'],
+    volume:['volume'],top:['topset','top'],paused:['paused'],notes:['notes','note'],
+    exercise:['exercise','movement'],calories:['calories','kcal'],protein:['protein'],carbs:['carbs','carbohydrates'],fat:['fat']};
+  const index=headers.findIndex(h=>aliases[field].includes(String(h||'').toLowerCase().replace(/[^a-z0-9]/g,'')));
+  return index<0?'':columnName(index);
 }
 async function openSheetMapping(parent) {
   if(!state.settings.sheetId){notify('Link your spreadsheet first.');return;}
-  if(!await ensureGoogle())return;
   const panel=el('div',null,parent,'section-gap');
-  notify('Reading spreadsheet headers…');
-  try {
-    const catalog=await layoutCatalog(),suggested=suggestedMapping(catalog);
-    const saved=state.settings.sheetMapping;
-    const draft=structuredClone(saved||suggested);
-    for(const group of mappingGroups)draft.groups[group]||={tab:'',headerRow:1,columns:{}};
-    el('p','Review the detected tabs and columns. Each tab can use a different header row. Existing rows are preserved.',panel,'muted');
-    for(const group of mappingGroups) {
-      const section=card(panel,group),entry=draft.groups[group];
-      const tabSelect=el('select',null,el('label','Spreadsheet tab',section));
-      const option=(select,label,value)=>{const o=el('option',label,select);o.value=value;};
-      option(tabSelect,'Not mapped','');
-      for(const tab of catalog)option(tabSelect,tab.title,tab.title);
-      tabSelect.value=entry.tab||'';
-      const rowInput=field(section,'Header row number','number',entry.headerRow||saved?.headerRow||1);
-      rowInput.min='1';rowInput.max='100';rowInput.step='1';
-      const columns=el('div',null,section);
-      function show(reset=false) {
-        columns.replaceChildren();
-        entry.tab=tabSelect.value;entry.headerRow=Number(rowInput.value);
-        const tab=catalog.find(t=>t.title===entry.tab);
-        if(!tab||!Number.isInteger(entry.headerRow)||entry.headerRow<1||entry.headerRow>100)return;
-        const head=tab.rows[entry.headerRow-1]||[];
-        const old=reset?{}:entry.columns||{};
-        entry.columns={};delete entry.headers;
-        for(const f of fieldsFor(group)) {
-          const select=el('select',null,el('label',mappingLabels[f]+(requiredFor(group).includes(f)?' *':''),columns));
-          option(select,'Skip field','');
-          head.forEach((h,i)=>{if(String(h??'').trim())option(select,columnName(i)+' — '+h,columnName(i));});
-          const previous=old[f];
-          select.value=previous&&head[columnIndex(previous)]!==undefined?previous:guessColumn(head,f);
-          entry.columns[f]=select.value;
-          select.onchange=()=>{entry.columns[f]=select.value;};
-        }
+  const load=button('Load sheet tabs',panel,()=>loadMappingHeaders(),'primary section-gap');
+  const rowInput=field(panel,'Header row number','number',state.settings.sheetMapping?.headerRow||1);
+  rowInput.min='1';rowInput.max='100';rowInput.step='1';
+  const content=el('div',null,panel);
+  async function loadMappingHeaders() {
+    const headerRow=Number(rowInput.value);
+    if(!Number.isInteger(headerRow)||headerRow<1||headerRow>100){notify('Choose a header row from 1 to 100.');return;}
+    load.disabled=true;content.replaceChildren();notify('Reading spreadsheet headers…');
+    try {
+      const meta=await sheetsAPI('?fields=sheets.properties');
+      const tabs=meta.sheets.map(s=>s.properties).filter(s=>s.title!=='App Sync');
+      if(!tabs.length)throw new Error('No spreadsheet tabs found.');
+      const headers=new Map();
+      for(const tab of tabs) {
+        const last=columnName(Math.max(1,Math.min(tab.gridProperties?.columnCount||26,200))-1);
+        const rows=await readRange(tab.title,'A'+headerRow+':'+last+headerRow);
+        headers.set(tab.title,rows[0]||[]);
       }
-      tabSelect.onchange=()=>{
-        const tab=catalog.find(t=>t.title===tabSelect.value);
-        const found=tab&&detectHeader(tab.rows,group,tab.title);
-        rowInput.value=found?.headerRow||1;show(true);
-      };
-      rowInput.onchange=()=>show(true);
-      show();
-    }
-    button('Save sheet mapping',panel,async()=>{
-      try {
-        const active=mappingGroups.filter(g=>draft.groups[g]?.tab);
-        if(!active.length)throw new Error('Choose at least one tab.');
-        validateMapping(draft,catalog,active);
-        draft.groups=Object.fromEntries(active.map(g=>[g,draft.groups[g]]));
-        state.settings.sheetMapping=stampHeaders(draft,catalog);
+      const draft={headerRow,groups:{}};
+      el('p','Match each tracker category to a tab and its header columns. Unmapped optional fields are skipped.',content,'muted');
+      for(const group of mappingGroups) {
+        const section=card(content,group);
+        const tabLabel=el('label','Spreadsheet tab',section);
+        const tabSelect=el('select',null,tabLabel);
+        const option=(select,label,value)=>{const o=el('option',label,select);o.value=value;};
+        option(tabSelect,'Choose a tab','');
+        for(const tab of tabs)option(tabSelect,tab.title,tab.title);
+        const saved=state.settings.sheetMapping?.groups?.[group];
+        tabSelect.value=saved&&headers.has(saved.tab)?saved.tab:headers.has(group)?group:'';
+        const columns=el('div',null,section);
+        function showColumns() {
+          columns.replaceChildren();
+          const tab=tabSelect.value, mapping={};
+          draft.groups[group]={tab,columns:mapping};
+          if(!tab)return;
+          const head=headers.get(tab)||[];
+          for(const f of fieldsFor(group)) {
+            const label=el('label',mappingLabels[f]+(requiredFor(group).includes(f)?' *':''),columns);
+            const select=el('select',null,label);
+            option(select,'Skip field','');
+            head.forEach((h,i)=>option(select,columnName(i)+' — '+(String(h||'').trim()||'(blank header)'),columnName(i)));
+            const previous=saved?.tab===tab?saved.columns?.[f]:null;
+            select.value=previous && columnIndex(previous)<head.length?previous:guessColumn(head,f);
+            mapping[f]=select.value;
+            select.onchange=()=>{mapping[f]=select.value;};
+          }
+        }
+        tabSelect.onchange=showColumns;showColumns();
+      }
+      button('Save sheet mapping',content,async()=>{
+        for(const group of mappingGroups) {
+          const entry=draft.groups[group];
+          if(!entry.tab)continue;
+          if(requiredFor(group).some(f=>!entry.columns[f])){notify(group+' needs all required columns.');return;}
+          const selected=Object.values(entry.columns).filter(Boolean);
+          if(new Set(selected).size!==selected.length){notify(group+' maps multiple fields to one column.');return;}
+        }
+        if(!Object.values(draft.groups).some(g=>g.tab)){notify('Choose at least one tab.');return;}
+        state.settings.sheetMapping=structuredClone(draft);
         await persist();render();notify('Sheet mapping saved on this device.');
-      }catch(e){notify(e.message);}
-    },'primary section-gap');
-    notify('');
-  }catch(e){notify('Could not read the sheet layout. '+e.message);}
-}
-async function resolveLayout(needed) {
-  const catalog=await layoutCatalog();
-  const saved=state.settings.sheetMapping;
-  if(saved && needed.some(g=>!saved.groups?.[g]?.headers))
-    throw new Error('Your saved mapping needs review. Open Match my sheet layout and save it again.');
-  const mapping=saved||stampHeaders(suggestedMapping(catalog),catalog);
-  const targetTabs=new Set(needed.map(g=>mapping.groups?.[g]?.tab).filter(Boolean));
-  const related=mappingGroups.filter(g=>needed.includes(g)||targetTabs.has(mapping.groups?.[g]?.tab));
-  validateMapping(mapping,catalog,related);
-  return {catalog,mapping};
-}
-function cellValue(value,field) {
-  if(field==='date') {
-    const serial=(Date.parse(value+'T00:00:00Z')-Date.UTC(1899,11,30))/86400000;
-    if(!Number.isFinite(serial))throw new Error('Invalid workout date.');
-    return {userEnteredValue:{numberValue:serial},userEnteredFormat:{numberFormat:{type:'DATE',pattern:'mm/dd/yyyy'}}};
+      },'primary section-gap');
+    }catch(e){notify('Could not load sheet headers. '+e.message);}
+    finally{load.disabled=false;}
   }
-  const v=typeof value==='boolean'?{boolValue:value}:typeof value==='number'?{numberValue:value}:{stringValue:String(value)};
-  return {userEnteredValue:v};
+  await loadMappingHeaders();
 }
-// Insert fresh rows in one batch before writing. Existing rows, including
-// formulas and notes in unmapped columns, move intact.
-function sheetDateKey(value) {
-  if(typeof value==='number'&&Number.isFinite(value))
-    return new Date(Date.UTC(1899,11,30)+Math.floor(value)*86400000).toISOString().slice(0,10);
-  const s=String(value??'').trim();
-  if(/^\d{4}-\d{2}-\d{2}$/.test(s))return s;
-  const m=s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/);
-  return m?(m[3].length===2?'20'+m[3]:m[3])+'-'+m[1].padStart(2,'0')+'-'+m[2].padStart(2,'0'):null;
-}
-async function insertMappedRows(catalog,mapping,entries) {
-  const byTab=new Map();
-  for(const {group,values} of entries) {
-    const config=mapping.groups[group],tab=catalog.find(t=>t.title===config.tab);
-    if(!byTab.has(tab.title))byTab.set(tab.title,{tab,header:config.headerRow||mapping.headerRow||1,items:[]});
-    byTab.get(tab.title).items.push({config,values});
-  }
-  const requests=[];
-  for(const {tab,header,items} of byTab.values()) {
-    const range=encodeURIComponent(rangeName(tab.title,'A:'+columnName(tab.width-1)));
-    const rows=(await sheetsAPI('/values/'+range+'?valueRenderOption=FORMULA')).values||[];
-    const formulaCols=new Set();
-    for(const row of rows.slice(header))for(let i=0;i<row.length;i++)
-      if(typeof row[i]==='string'&&row[i].startsWith('='))formulaCols.add(columnName(i));
-    for(const {config} of items)for(const [field,col] of Object.entries(config.columns))
-      if(col&&formulaCols.has(col)&&['date','exercise','weight','reps'].includes(field))
-        throw new Error('A required input column in '+tab.title+' contains formulas. Map an input column instead.');
-    const dateCol=columnIndex(items[0].config.columns.date);
-    const inputCols=[...new Set(items.flatMap(({config})=>Object.entries(config.columns)
-      .filter(([f,c])=>c&&!formulaCols.has(c)&&!['top','paused'].includes(f)).map(([,c])=>columnIndex(c))))];
-    let previous=null,last=header;
-    const dated=[];
-    for(let i=header;i<rows.length;i++) {
-      const row=rows[i]||[],raw=row[dateCol];
-      if(raw!==undefined&&raw!=='') {
-        const key=sheetDateKey(raw);
-        if(!key)throw new Error('Unrecognized date in '+tab.title+'. Check the date column first.');
-        if(previous&&key>previous)throw new Error('Sort '+tab.title+' newest first before syncing.');
-        previous=key;
-      }
-      if(inputCols.some(c=>row[c]!==undefined&&row[c]!==''&&row[c]!==false)) {
-        if(!previous)throw new Error('A row in '+tab.title+' has no date.');
-        dated.push({index:i,key:previous});last=i+1;
-      }
-    }
-    const batches=new Map();
-    for(const item of items) {
-      const key=sheetDateKey(item.values.date);
-      if(!key)throw new Error('Invalid workout date.');
-      if(!batches.has(key))batches.set(key,[]);
-      batches.get(key).push(item);
-    }
-    // Work upward so the original row indexes remain valid.
-    const inserts=[...batches].map(([key,values])=>({key,values,index:dated.find(r=>r.key<=key)?.index??last}))
-      .sort((a,b)=>b.index-a.index||a.key.localeCompare(b.key));
-    for(const {index:insertion,values:batch} of inserts) {
-      const requiredSize=insertion+batch.length;
-      if(requiredSize>tab.grid.rowCount)
-        requests.push({appendDimension:{sheetId:tab.sheetId,dimension:'ROWS',length:requiredSize-tab.grid.rowCount}});
-      requests.push({insertDimension:{range:{sheetId:tab.sheetId,dimension:'ROWS',startIndex:insertion,endIndex:insertion+batch.length},inheritFromBefore:false}});
-      // Array formulas belong at the first data row even after an insertion.
-      if(insertion===header)for(const [columnIndex,formula] of (rows[header]||[]).entries()) {
-        if(typeof formula!=='string'||!/^=ARRAYFORMULA\(/i.test(formula))continue;
-        const start={sheetId:tab.sheetId,rowIndex:header,columnIndex};
-        requests.push({updateCells:{start:{...start,rowIndex:header+batch.length},rows:[{values:[{}]}],fields:'userEnteredValue'}});
-        requests.push({updateCells:{start,rows:[{values:[{userEnteredValue:{formulaValue:formula}}]}],fields:'userEnteredValue'}});
-      }
-      batch.forEach(({config,values},offset)=>{
-        for(const [field,col] of Object.entries(config.columns)) {
-          const value=values[field];
-          if(!col||formulaCols.has(col)||value===undefined||value===null||value==='')continue;
-          const cell=cellValue(value,field);
-          requests.push({updateCells:{start:{sheetId:tab.sheetId,rowIndex:insertion+offset,columnIndex:columnIndex(col)},
-            rows:[{values:[cell]}],fields:field==='date'?'userEnteredValue,userEnteredFormat.numberFormat':'userEnteredValue'}});
-        }
-      });
-    }
-  }
-  if(requests.length)await sheetsAPI(':batchUpdate','POST',{requests});
-}
-
 // Builds a blank copy of the Strength Tracker layout in a newly created spreadsheet.
 async function buildTemplate(){
   const lifts=['Back Squat','Front Squat','Bench','Deadlift'];
-  const titles=['Dashboard','Back Squat','Bench','Deadlift','Front Squat','Nutrition','Accessories'];
+  const titles=['Dashboard',...lifts,'Nutrition','Accessories'];
   const id=title=>titles.indexOf(title)+1;
   const area=(sheetId,r0,r1,c0,c1)=>({sheetId,startRowIndex:r0,endRowIndex:r1,startColumnIndex:c0,endColumnIndex:c1});
   const cell=v=>v===''?{}:{userEnteredValue:String(v).startsWith('=')?{formulaValue:v}:{stringValue:v}};
   const write=(sheetId,rowIndex,columnIndex,rows)=>({updateCells:{start:{sheetId,rowIndex,columnIndex},rows:rows.map(r=>({values:r.map(cell)})),fields:'userEnteredValue'}});
   const format=(range,userEnteredFormat,fields)=>({repeatCell:{range,cell:{userEnteredFormat},fields:'userEnteredFormat.'+fields}});
   const number=(range,pattern,type='NUMBER')=>format(range,{numberFormat:{type,pattern}},'numberFormat');
-  const dates=(sheetId,col)=>number(area(sheetId,1,1000,col,col+1),'mm/dd/yyyy','DATE');
+  const dates=(sheetId,col)=>number(area(sheetId,1,1000,col,col+1),'m/d/yy','DATE');
 
   const meta=await sheetsAPI('?fields=sheets.properties');
-  const requests=titles.map((title,index)=>({addSheet:{properties:{sheetId:id(title),title,index,gridProperties:{rowCount:1000,columnCount:title==='Bench'?27:26,frozenRowCount:title==='Dashboard'?1:0}}}}));
+  const requests=titles.map((title,index)=>({addSheet:{properties:{sheetId:id(title),title,index,gridProperties:{rowCount:1000,columnCount:26,frozenRowCount:title==='Dashboard'?1:0}}}}));
   for(const s of meta.sheets)requests.push({deleteSheet:{sheetId:s.properties.sheetId}});
 
   const e1rm='=ARRAYFORMULA(IF(B2:B="","",IF(B2:B="DELOAD","",IF(C2:C="","",IF(C2:C=0,"",IF(C2:C=1,B2:B,IF(C2:C<=10,B2:B*((1+C2:C/30)+(36/(37-C2:C))+C2:C^0.1)/3,IF(C2:C<=15,(100*B2:B)/(52.2+41.9*EXP(-0.055*C2:C)),""))))))))';
@@ -1033,29 +926,16 @@ async function buildTemplate(){
   for(const tab of lifts){
     const s=id(tab), bench=tab==='Bench', end=bench?10:9;  // only Bench has a Paused column
     requests.push(
-      write(s,0,0,[['Date','Weight','Reps','Sets','=IF(COUNT(E2:E)=0,"e1RM","e1RM: "&ROUND(MAX(E2:E)))','Volume','Top Set',...(bench?['Paused']:[]),'Notes','Date']]),
+      write(s,0,0,[['Date','Weight','Reps','Sets','="e1RM: " & ROUND(MAX(E2:E))','Volume','Top Set',...(bench?['Paused']:[]),'Notes','Date']]),
       write(s,1,4,[[e1rm,volume]]), write(s,1,end-1,[[fill]]),
       {setDataValidation:{range:area(s,1,1000,6,bench?8:7),rule:{condition:{type:'BOOLEAN'}}}},
       dates(s,0), dates(s,end-1), number(area(s,0,1000,4,5),'0'),
       format(area(s,0,1000,end-1,end),{textFormat:{foregroundColorStyle:{rgbColor:{red:1,green:1,blue:1}}}},'textFormat.foregroundColorStyle'),
       {setBasicFilter:{filter:{range:area(s,0,1000,0,end)}}});
-    if(bench){
-      // Hidden regression values provide the red linear trend on the Bench chart.
-      const ys='FILTER(E2:E,ISNUMBER(E2:E),ISNUMBER(J2:J))';
-      const xs='FILTER(J2:J,ISNUMBER(E2:E),ISNUMBER(J2:J))';
-      requests.push(
-        write(s,0,26,[['=IFERROR("R² = "&TEXT(RSQ('+ys+','+xs+'),"0.000"),"Linear trend")']]),
-        write(s,1,26,[['=ARRAYFORMULA(IF(E2:E="","",IFERROR(SLOPE('+ys+','+xs+')*J2:J+INTERCEPT('+ys+','+xs+'),"")))']]),
-        {updateDimensionProperties:{range:{sheetId:s,dimension:'COLUMNS',startIndex:26,endIndex:27},properties:{hiddenByUser:true},fields:'hiddenByUser'}},
-        {updateDimensionProperties:{range:{sheetId:s,dimension:'COLUMNS',startIndex:8,endIndex:9},properties:{pixelSize:198},fields:'pixelSize'}},
-        {updateDimensionProperties:{range:{sheetId:s,dimension:'COLUMNS',startIndex:9,endIndex:10},properties:{pixelSize:60},fields:'pixelSize'}}
-      );
-    }
     const source=col=>({sourceRange:{sources:[area(s,0,1000,col,col+1)]}});
-    requests.push({addChart:{chart:{spec:{title:tab+' Progression',fontName:'Roboto',hiddenDimensionStrategy:bench?'SHOW_ALL':'SKIP_HIDDEN_ROWS_AND_COLUMNS',
+    requests.push({addChart:{chart:{spec:{title:tab+' Progression',fontName:'Roboto',hiddenDimensionStrategy:'SKIP_HIDDEN_ROWS_AND_COLUMNS',
       basicChart:{chartType:'LINE',headerCount:1,axis:[{position:'BOTTOM_AXIS',title:'Date'},{position:'LEFT_AXIS',title:'e1RM'}],
-        domains:[{domain:source(end-1)}],series:[{series:source(4),targetAxis:'LEFT_AXIS',colorStyle:{rgbColor:{red:0.26,green:0.52,blue:0.96}}},
-          ...(bench?[{series:source(26),targetAxis:'LEFT_AXIS',colorStyle:{rgbColor:{red:1,green:0,blue:0}}}]:[])]}},
+        domains:[{domain:source(end-1)}],series:[{series:source(4),targetAxis:'LEFT_AXIS'}]}},
       position:{overlayPosition:{anchorCell:{sheetId:s,rowIndex:0,columnIndex:end},widthPixels:641,heightPixels:396}}}}});
   }
 
@@ -1064,17 +944,17 @@ async function buildTemplate(){
     const best='MATCH(MAX('+tops('E')+'),'+tops('E')+',0)';
     const filled='LOOKUP(ROW('+col('A')+'),ROW('+col('A')+')/('+col('A')+'<>""),'+col('A')+')';
     const last='MAX(FILTER('+col('A')+',ISNUMBER('+col('F')+')))', monday=last+'-WEEKDAY('+last+',2)';
-    return [tab,'=IF(COUNT('+t+'E:E)=0,"",MAX('+t+'E:E))',
+    return [tab,'=MAX('+t+'E:E)',
       '=IFERROR(INDEX('+tops('B')+','+best+')&" × "&INDEX('+tops('C')+','+best+'),"")',
-      '=IF(COUNT('+col('F')+')=0,"",IFERROR(SUM(FILTER('+col('F')+','+filled+'>='+monday+'+1,'+filled+'<='+monday+'+7)),0))'];
+      '=IFERROR(SUM(FILTER('+col('F')+','+filled+'>='+monday+'+1,'+filled+'<='+monday+'+7)),0)'];
   };
   const dash=id('Dashboard');
   requests.push(
     write(dash,0,0,[['Lift','Best e1RM','Best Top Set','Weekly Volume'],...lifts.map(summary)]),
     write(dash,6,0,[
-      ['Current BW','=IFERROR(INDEX(FILTER(Nutrition!B2:B,ISNUMBER(Nutrition!B2:B)),1),"")'],
-      ['3 Lift Total','=IF(COUNT(B2,B4,B5)<3,"",SUM(B2,B4,B5))'],
-      ['DOTS','=IF(OR(B7="",B8=""),"",IFERROR(LET(bw,B7*0.453592,total,B8*0.453592,coeff,500/((-0.000001093*(bw^4))+(0.0007391293*(bw^3))-(0.1918759221*(bw^2))+(24.0900756*bw)-307.75076),total*coeff),""))']]),
+      ['Current BW','=IFERROR(INDEX(FILTER(Nutrition!B2:B,ISNUMBER(Nutrition!B2:B)),COUNT(Nutrition!B2:B)),"")'],
+      ['3 Lift Total','=B2+B4+B5'],
+      ['DOTS','=IFERROR(LET(bw,B7*0.453592,total,B8*0.453592,coeff,500/((-0.000001093*(bw^4))+(0.0007391293*(bw^3))-(0.1918759221*(bw^2))+(24.0900756*bw)-307.75076),total*coeff),"")']]),
     number(area(dash,1,8,1,2),'0'), number(area(dash,8,9,1,2),'0.00'),
     ...[100,107,118,134].map((pixelSize,i)=>({updateDimensionProperties:{range:{sheetId:dash,dimension:'COLUMNS',startIndex:i,endIndex:i+1},properties:{pixelSize},fields:'pixelSize'}})),
     write(id('Nutrition'),0,0,[['Date','Morning Weight','Calories','Protein','Carbs','Fat']]), dates(id('Nutrition'),0),
@@ -1082,24 +962,11 @@ async function buildTemplate(){
     ...titles.filter(t=>t!=='Dashboard').map(t=>boldHeader(id(t))));
   await sheetsAPI(':batchUpdate','POST',{requests});
 
-  // Match the green, alternating-row Dashboard table.
+  // The Dashboard table is styling only, so a failure here leaves a working sheet.
   const rgb=(red,green,blue)=>({rgbColor:{red,green,blue}});
-  const bands={headerColorStyle:rgb(.208,.408,.329),firstBandColorStyle:rgb(1,1,1),secondBandColorStyle:rgb(.965,.973,.976)};
-  const headings=['Lift','Best e1RM','Best Top Set','Weekly Volume'];
-  try {
-    await sheetsAPI(':batchUpdate','POST',{requests:[{addTable:{table:{name:'Strength_Training_Metrics',range:area(dash,0,9,0,4),
-      rowsProperties:bands,columnProperties:headings.map((columnName,columnIndex)=>({columnIndex,columnName}))}}}]});
-  } catch(e) {
-    console.warn(e);
-    await sheetsAPI(':batchUpdate','POST',{requests:[
-      {addBanding:{bandedRange:{range:area(dash,0,9,0,4),rowProperties:bands}}},
-      format(area(dash,0,1,0,4),{textFormat:{foregroundColorStyle:rgb(1,1,1)}},'textFormat.foregroundColorStyle'),
-      write(dash,0,0,[headings])
-    ]});
-    return;
-  }
-  // Keep the visible labels explicit after the table is created.
-  await sheetsAPI(':batchUpdate','POST',{requests:[write(dash,0,0,[headings])]}).catch(e=>console.warn(e));
+  await sheetsAPI(':batchUpdate','POST',{requests:[{addTable:{table:{name:'Strength_Training_Metrics',range:area(dash,0,9,0,4),
+    rowsProperties:{headerColorStyle:rgb(.208,.408,.329),firstBandColorStyle:rgb(1,1,1),secondBandColorStyle:rgb(.965,.973,.976)},
+    columnProperties:['Lift','Best e1RM','Best Top Set','Weekly Volume'].map((columnName,columnIndex)=>({columnIndex,columnName}))}}}]}).catch(e=>console.warn(e));
 }
 
 // Merge cloud data into this device; the newer edit of each set or day wins.
@@ -1122,7 +989,7 @@ async function start(){
     db=await openDB();
     state={...emptyState(),...await readDB()};
     applyProgram();
-    day=WEEK[(new Date().getDay()+6)%7];
+    const todayCode=WEEK[(new Date().getDay()+6)%7];if(P[todayCode])day=todayCode;
     render();
     window.workspaceReady=true;
     window.dispatchEvent(new Event('workspace-ready'));
