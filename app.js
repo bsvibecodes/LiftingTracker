@@ -1014,7 +1014,7 @@ async function insertMappedRows(catalog,mapping,entries) {
 // Builds a blank copy of the Strength Tracker layout in a newly created spreadsheet.
 async function buildTemplate(){
   const lifts=['Back Squat','Front Squat','Bench','Deadlift'];
-  const titles=['Dashboard',...lifts,'Nutrition','Accessories'];
+  const titles=['Dashboard','Back Squat','Bench','Deadlift','Front Squat','Nutrition','Accessories'];
   const id=title=>titles.indexOf(title)+1;
   const area=(sheetId,r0,r1,c0,c1)=>({sheetId,startRowIndex:r0,endRowIndex:r1,startColumnIndex:c0,endColumnIndex:c1});
   const cell=v=>v===''?{}:{userEnteredValue:String(v).startsWith('=')?{formulaValue:v}:{stringValue:v}};
@@ -1024,7 +1024,7 @@ async function buildTemplate(){
   const dates=(sheetId,col)=>number(area(sheetId,1,1000,col,col+1),'mm/dd/yyyy','DATE');
 
   const meta=await sheetsAPI('?fields=sheets.properties');
-  const requests=titles.map((title,index)=>({addSheet:{properties:{sheetId:id(title),title,index,gridProperties:{rowCount:1000,columnCount:26,frozenRowCount:title==='Dashboard'?1:0}}}}));
+  const requests=titles.map((title,index)=>({addSheet:{properties:{sheetId:id(title),title,index,gridProperties:{rowCount:1000,columnCount:title==='Bench'?27:26,frozenRowCount:title==='Dashboard'?1:0}}}}));
   for(const s of meta.sheets)requests.push({deleteSheet:{sheetId:s.properties.sheetId}});
 
   const e1rm='=ARRAYFORMULA(IF(B2:B="","",IF(B2:B="DELOAD","",IF(C2:C="","",IF(C2:C=0,"",IF(C2:C=1,B2:B,IF(C2:C<=10,B2:B*((1+C2:C/30)+(36/(37-C2:C))+C2:C^0.1)/3,IF(C2:C<=15,(100*B2:B)/(52.2+41.9*EXP(-0.055*C2:C)),""))))))))';
@@ -1033,16 +1033,29 @@ async function buildTemplate(){
   for(const tab of lifts){
     const s=id(tab), bench=tab==='Bench', end=bench?10:9;  // only Bench has a Paused column
     requests.push(
-      write(s,0,0,[['Date','Weight','Reps','Sets','="e1RM: " & ROUND(MAX(E2:E))','Volume','Top Set',...(bench?['Paused']:[]),'Notes','Date']]),
+      write(s,0,0,[['Date','Weight','Reps','Sets','=IF(COUNT(E2:E)=0,"e1RM","e1RM: "&ROUND(MAX(E2:E)))','Volume','Top Set',...(bench?['Paused']:[]),'Notes','Date']]),
       write(s,1,4,[[e1rm,volume]]), write(s,1,end-1,[[fill]]),
       {setDataValidation:{range:area(s,1,1000,6,bench?8:7),rule:{condition:{type:'BOOLEAN'}}}},
       dates(s,0), dates(s,end-1), number(area(s,0,1000,4,5),'0'),
       format(area(s,0,1000,end-1,end),{textFormat:{foregroundColorStyle:{rgbColor:{red:1,green:1,blue:1}}}},'textFormat.foregroundColorStyle'),
       {setBasicFilter:{filter:{range:area(s,0,1000,0,end)}}});
+    if(bench){
+      // Hidden regression values provide the red linear trend on the Bench chart.
+      const ys='FILTER(E2:E,ISNUMBER(E2:E),ISNUMBER(J2:J))';
+      const xs='FILTER(J2:J,ISNUMBER(E2:E),ISNUMBER(J2:J))';
+      requests.push(
+        write(s,0,26,[['=IFERROR("R² = "&TEXT(RSQ('+ys+','+xs+'),"0.000"),"Linear trend")']]),
+        write(s,1,26,[['=ARRAYFORMULA(IF(E2:E="","",IFERROR(SLOPE('+ys+','+xs+')*J2:J+INTERCEPT('+ys+','+xs+'),"")))']]),
+        {updateDimensionProperties:{range:{sheetId:s,dimension:'COLUMNS',startIndex:26,endIndex:27},properties:{hiddenByUser:true},fields:'hiddenByUser'}},
+        {updateDimensionProperties:{range:{sheetId:s,dimension:'COLUMNS',startIndex:8,endIndex:9},properties:{pixelSize:198},fields:'pixelSize'}},
+        {updateDimensionProperties:{range:{sheetId:s,dimension:'COLUMNS',startIndex:9,endIndex:10},properties:{pixelSize:60},fields:'pixelSize'}}
+      );
+    }
     const source=col=>({sourceRange:{sources:[area(s,0,1000,col,col+1)]}});
-    requests.push({addChart:{chart:{spec:{title:tab+' Progression',fontName:'Roboto',hiddenDimensionStrategy:'SKIP_HIDDEN_ROWS_AND_COLUMNS',
+    requests.push({addChart:{chart:{spec:{title:tab+' Progression',fontName:'Roboto',hiddenDimensionStrategy:bench?'SHOW_ALL':'SKIP_HIDDEN_ROWS_AND_COLUMNS',
       basicChart:{chartType:'LINE',headerCount:1,axis:[{position:'BOTTOM_AXIS',title:'Date'},{position:'LEFT_AXIS',title:'e1RM'}],
-        domains:[{domain:source(end-1)}],series:[{series:source(4),targetAxis:'LEFT_AXIS'}]}},
+        domains:[{domain:source(end-1)}],series:[{series:source(4),targetAxis:'LEFT_AXIS',colorStyle:{rgbColor:{red:0.26,green:0.52,blue:0.96}}},
+          ...(bench?[{series:source(26),targetAxis:'LEFT_AXIS',colorStyle:{rgbColor:{red:1,green:0,blue:0}}}]:[])]}},
       position:{overlayPosition:{anchorCell:{sheetId:s,rowIndex:0,columnIndex:end},widthPixels:641,heightPixels:396}}}}});
   }
 
@@ -1051,17 +1064,17 @@ async function buildTemplate(){
     const best='MATCH(MAX('+tops('E')+'),'+tops('E')+',0)';
     const filled='LOOKUP(ROW('+col('A')+'),ROW('+col('A')+')/('+col('A')+'<>""),'+col('A')+')';
     const last='MAX(FILTER('+col('A')+',ISNUMBER('+col('F')+')))', monday=last+'-WEEKDAY('+last+',2)';
-    return [tab,'=MAX('+t+'E:E)',
+    return [tab,'=IF(COUNT('+t+'E:E)=0,"",MAX('+t+'E:E))',
       '=IFERROR(INDEX('+tops('B')+','+best+')&" × "&INDEX('+tops('C')+','+best+'),"")',
-      '=IFERROR(SUM(FILTER('+col('F')+','+filled+'>='+monday+'+1,'+filled+'<='+monday+'+7)),0)'];
+      '=IF(COUNT('+col('F')+')=0,"",IFERROR(SUM(FILTER('+col('F')+','+filled+'>='+monday+'+1,'+filled+'<='+monday+'+7)),0))'];
   };
   const dash=id('Dashboard');
   requests.push(
     write(dash,0,0,[['Lift','Best e1RM','Best Top Set','Weekly Volume'],...lifts.map(summary)]),
     write(dash,6,0,[
-      ['Current BW','=IFERROR(INDEX(FILTER(Nutrition!B2:B,ISNUMBER(Nutrition!B2:B)),COUNT(Nutrition!B2:B)),"")'],
-      ['3 Lift Total','=B2+B4+B5'],
-      ['DOTS','=IFERROR(LET(bw,B7*0.453592,total,B8*0.453592,coeff,500/((-0.000001093*(bw^4))+(0.0007391293*(bw^3))-(0.1918759221*(bw^2))+(24.0900756*bw)-307.75076),total*coeff),"")']]),
+      ['Current BW','=IFERROR(INDEX(FILTER(Nutrition!B2:B,ISNUMBER(Nutrition!B2:B)),1),"")'],
+      ['3 Lift Total','=IF(COUNT(B2,B4,B5)<3,"",SUM(B2,B4,B5))'],
+      ['DOTS','=IF(OR(B7="",B8=""),"",IFERROR(LET(bw,B7*0.453592,total,B8*0.453592,coeff,500/((-0.000001093*(bw^4))+(0.0007391293*(bw^3))-(0.1918759221*(bw^2))+(24.0900756*bw)-307.75076),total*coeff),""))']]),
     number(area(dash,1,8,1,2),'0'), number(area(dash,8,9,1,2),'0.00'),
     ...[100,107,118,134].map((pixelSize,i)=>({updateDimensionProperties:{range:{sheetId:dash,dimension:'COLUMNS',startIndex:i,endIndex:i+1},properties:{pixelSize},fields:'pixelSize'}})),
     write(id('Nutrition'),0,0,[['Date','Morning Weight','Calories','Protein','Carbs','Fat']]), dates(id('Nutrition'),0),
@@ -1069,11 +1082,24 @@ async function buildTemplate(){
     ...titles.filter(t=>t!=='Dashboard').map(t=>boldHeader(id(t))));
   await sheetsAPI(':batchUpdate','POST',{requests});
 
-  // The Dashboard table is styling only, so a failure here leaves a working sheet.
+  // Match the green, alternating-row Dashboard table.
   const rgb=(red,green,blue)=>({rgbColor:{red,green,blue}});
-  await sheetsAPI(':batchUpdate','POST',{requests:[{addTable:{table:{name:'Strength_Training_Metrics',range:area(dash,0,9,0,4),
-    rowsProperties:{headerColorStyle:rgb(.208,.408,.329),firstBandColorStyle:rgb(1,1,1),secondBandColorStyle:rgb(.965,.973,.976)},
-    columnProperties:['Lift','Best e1RM','Best Top Set','Weekly Volume'].map((columnName,columnIndex)=>({columnIndex,columnName}))}}}]}).catch(e=>console.warn(e));
+  const bands={headerColorStyle:rgb(.208,.408,.329),firstBandColorStyle:rgb(1,1,1),secondBandColorStyle:rgb(.965,.973,.976)};
+  const headings=['Lift','Best e1RM','Best Top Set','Weekly Volume'];
+  try {
+    await sheetsAPI(':batchUpdate','POST',{requests:[{addTable:{table:{name:'Strength_Training_Metrics',range:area(dash,0,9,0,4),
+      rowsProperties:bands,columnProperties:headings.map((columnName,columnIndex)=>({columnIndex,columnName}))}}}]});
+  } catch(e) {
+    console.warn(e);
+    await sheetsAPI(':batchUpdate','POST',{requests:[
+      {addBanding:{bandedRange:{range:area(dash,0,9,0,4),rowProperties:bands}}},
+      format(area(dash,0,1,0,4),{textFormat:{foregroundColorStyle:rgb(1,1,1)}},'textFormat.foregroundColorStyle'),
+      write(dash,0,0,[headings])
+    ]});
+    return;
+  }
+  // Keep the visible labels explicit after the table is created.
+  await sheetsAPI(':batchUpdate','POST',{requests:[write(dash,0,0,[headings])]}).catch(e=>console.warn(e));
 }
 
 // Merge cloud data into this device; the newer edit of each set or day wins.
