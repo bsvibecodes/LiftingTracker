@@ -1,6 +1,6 @@
 export const firebaseConfig = {
   apiKey: "AIzaSyCQHcnx6WNcm1aVuoT4JfeWesG5-H7woBs",
-  authDomain: "lifting-tracker-519202.firebaseapp.com",
+  authDomain: "lifting-log-workspace-8c41.vercel.app",
   projectId: "lifting-tracker-519202",
   storageBucket: "lifting-tracker-519202.firebasestorage.app",
   messagingSenderId: "262356182825",
