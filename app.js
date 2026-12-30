@@ -106,7 +106,10 @@ function render() {
 }
 function variantName(ex,s) {
   if(ex.n===flat) return s.variants.bench==='paused' ? pb : flat;
-  if(ex.n===fs) return s.variants.squat==='back' ? 'Back squat' : fs;
+  if(ex.n===fs||/^back squat$/i.test(ex.n)) {
+    const variant=s.variants.squat||(ex.n===fs?'front':'back');
+    return variant==='back'?'Back squat':fs;
+  }
   return ex.n;
 }
 function liftGroup(name) {
@@ -133,7 +136,7 @@ function train() {
   for(const d of WEEK) {
     if(!P[d]?.[1]?.length)continue;
     const label=P[d][0];
-    const b=button(d+' · '+label,switcher,()=>{
+    const b=button(dayNames[d]+' · '+label,switcher,()=>{
       const selected=new Date(date+'T12:00:00');
       selected.setDate(selected.getDate()+WEEK.indexOf(d)-(selected.getDay()+6)%7);
       date=localDate(selected);day=d;notify('');render();
@@ -161,11 +164,11 @@ function train() {
     const ranges=[...new Set(ex.s.map(t=>t.r))];
     el('p',ex.s.length+' sets · '+ranges.join(' then ')+' reps',title);
     if(ex.n===fl) el('p','Kelso shrugs are your finisher on each set.',c,'muted');
-    if(ex.n===flat || ex.n===fs) {
+    if(ex.n===flat || ex.n===fs || /^back squat$/i.test(ex.n)) {
       const choices=ex.n===flat ? [['touch','Touch and go'],['paused','Competition paused']] : [['front','Front squat'],['back','Back squat']];
       const chips=el('div',null,c,'chips');
       for(const [value,label] of choices) {
-        const current=ex.n===flat?(s.variants.bench||'touch'):(s.variants.squat||'front');
+        const current=ex.n===flat?(s.variants.bench||'touch'):(s.variants.squat||(ex.n===fs?'front':'back'));
         button(label,chips,()=>{
           if(ex.n===flat)s.variants.bench=value;else s.variants.squat=value;
           persist();render();
@@ -831,9 +834,9 @@ function validateMapping(mapping,catalog,needed=Object.keys(mapping.groups||{}))
         throw new Error('Headers changed in '+entry.tab+'. Match your sheet layout again.');
     }
     const prev=used.get(entry.tab);
-    if(prev && (prev.row!==row||!cols.exercise||!prev.exercise||cols.exercise!==prev.exercise))
+    if(prev && (prev.row!==row||!cols.exercise||!prev.exercise||cols.exercise!==prev.exercise||cols.date!==prev.date))
       throw new Error('Groups sharing '+entry.tab+' need the same header row and Exercise column.');
-    used.set(entry.tab,{row,exercise:cols.exercise});
+    used.set(entry.tab,{row,exercise:cols.exercise,date:cols.date});
   }
 }
 function stampHeaders(mapping,catalog) {
@@ -929,6 +932,14 @@ function cellValue(value,field) {
 }
 // Insert fresh rows in one batch before writing. Existing rows, including
 // formulas and notes in unmapped columns, move intact.
+function sheetDateKey(value) {
+  if(typeof value==='number'&&Number.isFinite(value))
+    return new Date(Date.UTC(1899,11,30)+Math.floor(value)*86400000).toISOString().slice(0,10);
+  const s=String(value??'').trim();
+  if(/^\d{4}-\d{2}-\d{2}$/.test(s))return s;
+  const m=s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/);
+  return m?(m[3].length===2?'20'+m[3]:m[3])+'-'+m[1].padStart(2,'0')+'-'+m[2].padStart(2,'0'):null;
+}
 async function insertMappedRows(catalog,mapping,entries) {
   const byTab=new Map();
   for(const {group,values} of entries) {
@@ -940,33 +951,62 @@ async function insertMappedRows(catalog,mapping,entries) {
   for(const {tab,header,items} of byTab.values()) {
     const range=encodeURIComponent(rangeName(tab.title,'A:'+columnName(tab.width-1)));
     const rows=(await sheetsAPI('/values/'+range+'?valueRenderOption=FORMULA')).values||[];
-    const insertion=header;
-    const requiredSize=insertion+items.length;
-    if(requiredSize>tab.grid.rowCount)
-      requests.push({appendDimension:{sheetId:tab.sheetId,dimension:'ROWS',length:requiredSize-tab.grid.rowCount}});
-    requests.push({insertDimension:{range:{sheetId:tab.sheetId,dimension:'ROWS',startIndex:insertion,endIndex:insertion+items.length},inheritFromBefore:false}});
-    // Keep array formulas anchored at the first data row when inserting above it.
-    for(const [columnIndex,formula] of (rows[header]||[]).entries()) {
-      if(typeof formula!=='string'||!/^=ARRAYFORMULA\(/i.test(formula))continue;
-      const start={sheetId:tab.sheetId,rowIndex:header,columnIndex};
-      requests.push({updateCells:{start:{...start,rowIndex:header+items.length},rows:[{values:[{}]}],fields:'userEnteredValue'}});
-      requests.push({updateCells:{start,rows:[{values:[{userEnteredValue:{formulaValue:formula}}]}],fields:'userEnteredValue'}});
-    }
     const formulaCols=new Set();
     for(const row of rows.slice(header))for(let i=0;i<row.length;i++)
       if(typeof row[i]==='string'&&row[i].startsWith('='))formulaCols.add(columnName(i));
     for(const {config} of items)for(const [field,col] of Object.entries(config.columns))
       if(col&&formulaCols.has(col)&&['date','exercise','weight','reps'].includes(field))
         throw new Error('A required input column in '+tab.title+' contains formulas. Map an input column instead.');
-    items.forEach(({config,values},offset)=>{
-      for(const [field,col] of Object.entries(config.columns)) {
-        const value=values[field];
-        if(!col||formulaCols.has(col)||value===undefined||value===null||value==='')continue;
-        const cell=cellValue(value,field);
-        requests.push({updateCells:{start:{sheetId:tab.sheetId,rowIndex:insertion+offset,columnIndex:columnIndex(col)},
-          rows:[{values:[cell]}],fields:field==='date'?'userEnteredValue,userEnteredFormat.numberFormat':'userEnteredValue'}});
+    const dateCol=columnIndex(items[0].config.columns.date);
+    const inputCols=[...new Set(items.flatMap(({config})=>Object.entries(config.columns)
+      .filter(([f,c])=>c&&!formulaCols.has(c)&&!['top','paused'].includes(f)).map(([,c])=>columnIndex(c))))];
+    let previous=null,last=header;
+    const dated=[];
+    for(let i=header;i<rows.length;i++) {
+      const row=rows[i]||[],raw=row[dateCol];
+      if(raw!==undefined&&raw!=='') {
+        const key=sheetDateKey(raw);
+        if(!key)throw new Error('Unrecognized date in '+tab.title+'. Check the date column first.');
+        if(previous&&key>previous)throw new Error('Sort '+tab.title+' newest first before syncing.');
+        previous=key;
       }
-    });
+      if(inputCols.some(c=>row[c]!==undefined&&row[c]!==''&&row[c]!==false)) {
+        if(!previous)throw new Error('A row in '+tab.title+' has no date.');
+        dated.push({index:i,key:previous});last=i+1;
+      }
+    }
+    const batches=new Map();
+    for(const item of items) {
+      const key=sheetDateKey(item.values.date);
+      if(!key)throw new Error('Invalid workout date.');
+      if(!batches.has(key))batches.set(key,[]);
+      batches.get(key).push(item);
+    }
+    // Work upward so the original row indexes remain valid.
+    const inserts=[...batches].map(([key,values])=>({key,values,index:dated.find(r=>r.key<=key)?.index??last}))
+      .sort((a,b)=>b.index-a.index||a.key.localeCompare(b.key));
+    for(const {index:insertion,values:batch} of inserts) {
+      const requiredSize=insertion+batch.length;
+      if(requiredSize>tab.grid.rowCount)
+        requests.push({appendDimension:{sheetId:tab.sheetId,dimension:'ROWS',length:requiredSize-tab.grid.rowCount}});
+      requests.push({insertDimension:{range:{sheetId:tab.sheetId,dimension:'ROWS',startIndex:insertion,endIndex:insertion+batch.length},inheritFromBefore:false}});
+      // Array formulas belong at the first data row even after an insertion.
+      if(insertion===header)for(const [columnIndex,formula] of (rows[header]||[]).entries()) {
+        if(typeof formula!=='string'||!/^=ARRAYFORMULA\(/i.test(formula))continue;
+        const start={sheetId:tab.sheetId,rowIndex:header,columnIndex};
+        requests.push({updateCells:{start:{...start,rowIndex:header+batch.length},rows:[{values:[{}]}],fields:'userEnteredValue'}});
+        requests.push({updateCells:{start,rows:[{values:[{userEnteredValue:{formulaValue:formula}}]}],fields:'userEnteredValue'}});
+      }
+      batch.forEach(({config,values},offset)=>{
+        for(const [field,col] of Object.entries(config.columns)) {
+          const value=values[field];
+          if(!col||formulaCols.has(col)||value===undefined||value===null||value==='')continue;
+          const cell=cellValue(value,field);
+          requests.push({updateCells:{start:{sheetId:tab.sheetId,rowIndex:insertion+offset,columnIndex:columnIndex(col)},
+            rows:[{values:[cell]}],fields:field==='date'?'userEnteredValue,userEnteredFormat.numberFormat':'userEnteredValue'}});
+        }
+      });
+    }
   }
   if(requests.length)await sheetsAPI(':batchUpdate','POST',{requests});
 }
