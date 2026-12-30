@@ -127,16 +127,22 @@ function previous(name) {
   return allRecords().filter(x=>liftGroup(x.n)===group && (group!=='Bench' || (x.paused===true)===(name===pb)))
     .sort((a,b)=>b.date.localeCompare(a.date))[0];
 }
+// The date of that weekday in the current Monday-to-Sunday week.
+let datePicked=false;
+function weekDate(code){
+  const d=new Date();d.setDate(d.getDate()-(d.getDay()+6)%7+WEEK.indexOf(code));
+  return localDate(d);
+}
 function train() {
   hero('WORKOUT LOG','Training','Log your sets, take a rest, and review your session.');
   const switcher=el('nav',null,$('view'),'days');switcher.setAttribute('aria-label','Training days');
   for(const d of days) {
-    const b=button(d,switcher,()=>{day=d;notify('');render();});
+    const b=button(d,switcher,()=>{day=d;date=weekDate(d);datePicked=false;notify('');render();});
     b.setAttribute('aria-pressed',String(day===d)); b.title=dayNames[d]+' · '+P[d][0];
   }
   const dateLine=el('div',null,$('view'),'heading-row');
   const df=field(dateLine,'Session date','date',date);
-  df.onchange=()=>{if(df.value){date=df.value;render();}};
+  df.onchange=()=>{if(df.value){date=df.value;datePicked=true;render();}};
   el('p',P[day][0]+' day',dateLine,'muted');
   const layout=el('div',null,$('view'),'workspace section-gap');
   const stack=el('div',null,layout,'stack');
@@ -1000,7 +1006,7 @@ let openedOn=localDate();
 function rollOver(){
   const today=localDate();
   if(!state||today===openedOn||document.visibilityState!=='visible')return;
-  if(date===openedOn){date=today;const code=WEEK[(new Date().getDay()+6)%7];if(P[code])day=code;render();}
+  if(!datePicked){date=today;const code=WEEK[(new Date().getDay()+6)%7];if(P[code])day=code;render();}
   openedOn=today;
 }
 document.addEventListener('visibilitychange',rollOver);
