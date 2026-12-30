@@ -1,0 +1,5 @@
+{
+  "rewrites": [
+    { "source": "/__/:path*", "destination": "https://lifting-tracker-519202.firebaseapp.com/__/:path*" }
+  ]
+}
