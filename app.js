@@ -995,6 +995,16 @@ async function start(){
     window.dispatchEvent(new Event('workspace-ready'));
   }catch(e){notify('Could not open storage on this device. '+(e?.message||''));}
 }
+// A page left open or resumed on a later day moves to that day's workout.
+let openedOn=localDate();
+function rollOver(){
+  const today=localDate();
+  if(!state||today===openedOn||document.visibilityState!=='visible')return;
+  if(date===openedOn){date=today;const code=WEEK[(new Date().getDay()+6)%7];if(P[code])day=code;render();}
+  openedOn=today;
+}
+document.addEventListener('visibilitychange',rollOver);
+window.addEventListener('pageshow',rollOver);
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e;$('install').hidden=false;});
 $('install').onclick=async()=>{await installPrompt?.prompt();$('install').hidden=true;};
 if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
