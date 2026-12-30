@@ -131,7 +131,8 @@ function train() {
   hero('WORKOUT LOG','Training','Log your sets, take a rest, and review your session.');
   const switcher=el('nav',null,$('view'),'days');switcher.setAttribute('aria-label','Training days');
   for(const d of WEEK) {
-    const label=P[d]?.[0]||'Rest';
+    if(!P[d]?.[1]?.length)continue;
+    const label=P[d][0];
     const b=button(d+' · '+label,switcher,()=>{
       const selected=new Date(date+'T12:00:00');
       selected.setDate(selected.getDate()+WEEK.indexOf(d)-(selected.getDay()+6)%7);
@@ -450,7 +451,7 @@ async function syncSets() {
   notify('Checking the sheet layout…');
   try {
     const {catalog,mapping}=await resolveLayout([...new Set(pending.map(({x})=>groupFor(x)))]);
-    const entries=groupedSheetSets(pending,groupFor);
+    const entries=groupedSheetSets(pending,groupFor).sort((a,b)=>b.values.date.localeCompare(a.values.date));
     await insertMappedRows(catalog,mapping,entries);
     for(const {x} of pending){x.synced=true;x.at=Date.now();}
     await persist();render();notify('Added '+pending.length+' sets. Existing rows were preserved.');
@@ -939,14 +940,18 @@ async function insertMappedRows(catalog,mapping,entries) {
   for(const {tab,header,items} of byTab.values()) {
     const range=encodeURIComponent(rangeName(tab.title,'A:'+columnName(tab.width-1)));
     const rows=(await sheetsAPI('/values/'+range+'?valueRenderOption=FORMULA')).values||[];
-    let insertion=header;
-    for(let i=header;i<rows.length;i++) {
-      if((rows[i]||[]).some(v=>v!==''&&v!==null&&v!==undefined))insertion=i+1;
-    }
+    const insertion=header;
     const requiredSize=insertion+items.length;
     if(requiredSize>tab.grid.rowCount)
       requests.push({appendDimension:{sheetId:tab.sheetId,dimension:'ROWS',length:requiredSize-tab.grid.rowCount}});
     requests.push({insertDimension:{range:{sheetId:tab.sheetId,dimension:'ROWS',startIndex:insertion,endIndex:insertion+items.length},inheritFromBefore:false}});
+    // Keep array formulas anchored at the first data row when inserting above it.
+    for(const [columnIndex,formula] of (rows[header]||[]).entries()) {
+      if(typeof formula!=='string'||!/^=ARRAYFORMULA\(/i.test(formula))continue;
+      const start={sheetId:tab.sheetId,rowIndex:header,columnIndex};
+      requests.push({updateCells:{start:{...start,rowIndex:header+items.length},rows:[{values:[{}]}],fields:'userEnteredValue'}});
+      requests.push({updateCells:{start,rows:[{values:[{userEnteredValue:{formulaValue:formula}}]}],fields:'userEnteredValue'}});
+    }
     const formulaCols=new Set();
     for(const row of rows.slice(header))for(let i=0;i<row.length;i++)
       if(typeof row[i]==='string'&&row[i].startsWith('='))formulaCols.add(columnName(i));
