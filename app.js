@@ -684,7 +684,9 @@ function loadGoogle() {
   });
   return googleLoading;
 }
+const DRIVE_SCOPE='https://www.googleapis.com/auth/drive.file';
 const googleConnected=()=>!!accessToken && Date.now()<tokenExpires;
+window.addEventListener('drive-authorization-expired',()=>{accessToken='';tokenExpires=0;render();});
 function connectGoogle() {
   if(!DEFAULT_CLIENT_ID){notify('Google connection is not configured.');return Promise.resolve(false);}
   // GIS must open its popup directly from a click. Loading the library or
@@ -698,9 +700,12 @@ function connectGoogle() {
   return new Promise(resolve=>{
     try {
       const client=google.accounts.oauth2.initTokenClient({
-        client_id:DEFAULT_CLIENT_ID,scope:'https://www.googleapis.com/auth/drive.file',
+        client_id:DEFAULT_CLIENT_ID,scope:DRIVE_SCOPE,
         callback:response=>{
           if(response.error||!response.access_token){notify('Google connection was not completed.');resolve(false);return;}
+          if(!google.accounts.oauth2.hasGrantedAllScopes(response,DRIVE_SCOPE)) {
+            notify('Google Drive permission was not granted. Tap Connect and allow Drive access.');resolve(false);return;
+          }
           accessToken=response.access_token;tokenExpires=Date.now()+Number(response.expires_in||3600)*1000-60000;
           notify('Google connected.');render();resolve(true);
           if(state.cloud?.enabled)cloudSync();
