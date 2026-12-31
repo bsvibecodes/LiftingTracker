@@ -49,3 +49,50 @@
 .plan-lock p{color:var(--ink)}
 .lock-icon{font-size:2.6rem}
 .check-in{border:1px solid var(--line);border-radius:12px;padding:12px}
+
+/* Phone layout. Nothing here applies to laptops. */
+@media(max-width:600px){
+  /* compact one-row header */
+  .sidebar{display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:10px;padding:calc(env(safe-area-inset-top,0px) + 10px) 14px 10px}
+  .brand strong{font-size:1.05rem;white-space:nowrap}.brand .logo{width:32px;height:32px}
+  .side-note{margin:0;padding:0;border:0;gap:7px;min-width:0}
+  .side-note>span:not(.status-dot){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  main{padding:0 12px calc(92px + env(safe-area-inset-bottom))}
+  .topline{height:auto;border:0;justify-content:flex-end}.topline>div{display:none}.topline #install{margin-top:10px}
+  .hero{padding:16px 0 12px}.hero .eyebrow,.hero p{display:none}h1{font-size:1.75rem}
+  /* roomier cards */
+  .card{padding:16px;border-radius:14px;box-shadow:none}.stack{gap:12px}
+  .card>h2{margin-bottom:10px}.card>p+label,.card>label,.card>.date-field,.card>.field-grid{margin-top:12px}
+  label>input,label>select,label>.goal-input{margin-top:5px}
+  /* 16px stops iPhones zooming in when a box is tapped */
+  input,select,textarea{font-size:16px!important}
+  input,select,button{min-height:46px;touch-action:manipulation}
+  input[type=checkbox]{min-height:20px;width:20px;height:20px}
+  /* full-width buttons */
+  .card>button,.card>div>button.section-gap,#view .card>.primary{display:block;width:100%}
+  .card>button+button,.card>button+label,.card>label+button,.card>.date-field+button{margin-top:10px}
+  .plan-blur>button,.settings-actions>button,.check-in>button{width:100%}
+  .photo-actions{display:grid;gap:12px}
+  /* workout screen */
+  .days{gap:6px;margin-bottom:14px}.days button{min-width:52px}
+  .set-extra label{display:flex;align-items:center;gap:8px;min-height:32px}
+  /* progress: lifts two across */
+  #view>.stack:has(>.card>.stat){grid-template-columns:repeat(2,minmax(0,1fr))}
+  #view>.stack:has(>.card>.stat)>.card{min-width:0}
+  #view>.stack:has(>.card>.stat)>.card:last-child{grid-column:1/-1}
+  /* history: each set as its own block, no sideways scrolling */
+  .table-wrap{overflow:visible}
+  .table-wrap table,.table-wrap tbody{display:block;width:100%}.table-wrap thead{display:none}
+  .table-wrap tr{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:6px;padding:10px 0;border-top:1px solid var(--line)}
+  .table-wrap td{display:block;padding:0;border:0;white-space:normal;font-size:.95rem}
+  .table-wrap td:nth-child(2){order:-2;font-weight:700;flex:1;min-width:0}
+  .table-wrap td:nth-child(1){order:-1;color:var(--mut);font-size:.8rem}
+  .table-wrap td:nth-child(2)+td{flex-basis:auto}
+  .table-wrap tr::after{content:"";order:-1;flex-basis:100%;height:4px}
+  .table-wrap td:nth-child(4)::before{content:"× "}
+  .table-wrap td:nth-child(5)::before{content:"· "}.table-wrap td:nth-child(5)::after{content:" set(s)"}
+  .table-wrap td:nth-child(6){margin-left:auto;color:var(--mut);font-size:.75rem}
+  /* bottom bar */
+  #navigation button{min-height:54px;font-size:.72rem}.nav-icon{font-size:1.3rem;width:24px;height:24px}
+}
+@media(max-width:350px){.brand{gap:8px}.brand strong{font-size:.92rem}#auth-btn{padding:6px 8px;font-size:.72rem}.days{gap:4px}.days button{min-width:0;padding:8px 4px}main{padding-left:10px;padding-right:10px}}
