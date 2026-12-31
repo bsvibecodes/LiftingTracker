@@ -293,7 +293,7 @@ function body() {
     const next={...state.body[when]};
     for(const [k,i] of added)next[k]=Math.round(((next[k]||0)+Number(i.value))*10)/10;
     next.at=Date.now();state.body[when]=next;photoMeal=null;
-    persist();render();notify('Added. Total for '+when+': '+(next.calories||0)+' calories.');
+    persist();render();notify(when===localDate()?'Food added to today’s totals.':'Food added to totals for '+when+'.');
   },'primary section-gap');
   planCard(el('div',null,$('view'),'section-gap'));
   const p=card($('view'),'Progress photos','section-gap');
