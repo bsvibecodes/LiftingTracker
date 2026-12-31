@@ -660,7 +660,7 @@ function planCard(stack){
       };
       const show=x=>{
         for(const [k,pair] of Object.entries(macroInputs))for(const i of pair)i.value=x[k];
-        total.textContent='Macros add up to '+(x.protein*4+x.carbs*4+x.fat*9)+' of '+r.calories+' calories. Suggested protein: '+Math.round(w*(d.mode==='cut'?.9:.7))+'–'+Math.round(w)+' g.';
+        total.textContent='Suggested protein: '+Math.round(w*(d.mode==='cut'?.9:.7))+'–'+Math.round(w)+' g.';
       };
       for(const [key,label] of [['protein','Protein (g)'],['carbs','Carbs (g)'],['fat','Fat (g)']]){
         const input=field(row,label,'number',m[key]);input.min='0';input.step='1';
