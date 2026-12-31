@@ -71,7 +71,38 @@ let db, state, writeChain = Promise.resolve(), timerEnd = 0, restSeconds = 240, 
 let accessToken = '', tokenExpires = 0, googleLoading;
 let cloudBaseline = new Map(), cloudTimer, cloudBusy = false, cloudAgain = false, cloudMessage = '';
 const emptyState = () => ({version:1,sessions:{},body:{},photos:[],seedHistory:[],planWeights:{},settings:{sheetId:'',clientId:DEFAULT_CLIENT_ID}});
-function notify(text) { $('notice').textContent = text || ''; }
+let noticeTimer, activeConfirm=null;
+function notify(text) {
+  clearTimeout(noticeTimer);
+  $('notice').textContent=text||'';
+  if(text)noticeTimer=setTimeout(()=>{$('notice').textContent='';},5000);
+}
+// Time-limited confirmations always cancel when they expire.
+function askConfirm(message) {
+  if(activeConfirm)return Promise.resolve(false);
+  const dialog=document.createElement('dialog');
+  if(typeof dialog.showModal!=='function'){notify('This browser cannot open the confirmation.');return Promise.resolve(false);}
+  dialog.className='confirm-dialog';
+  const title=el('h2','Please confirm',dialog);title.id='confirm-title';
+  const description=el('p',message,dialog);description.id='confirm-description';
+  dialog.setAttribute('aria-labelledby',title.id);dialog.setAttribute('aria-describedby',description.id);
+  el('p','This window closes after 5 seconds.',dialog,'muted');
+  const actions=el('div',null,dialog,'settings-actions');
+  return new Promise(resolve=>{
+    let timer,done=false;
+    function finish(answer) {
+      if(done)return;done=true;clearTimeout(timer);activeConfirm=null;
+      if(dialog.open)dialog.close();dialog.remove();resolve(answer);
+    }
+    const cancel=button('Cancel',actions,()=>finish(false),'subtle');
+    button('Continue',actions,()=>finish(true),'primary');
+    dialog.addEventListener('cancel',e=>{e.preventDefault();finish(false);});
+    dialog.addEventListener('close',()=>finish(false));
+    activeConfirm=dialog;document.body.append(dialog);
+    try{dialog.showModal();cancel.focus();timer=setTimeout(()=>finish(false),5000);}
+    catch{finish(false);notify('Could not open the confirmation.');}
+  });
+}
 function openDB() {
   return new Promise((resolve,reject) => {
     const request = indexedDB.open('lifting-log',1);
@@ -426,7 +457,7 @@ async function openPhotoWall() {
 }
 async function moveLegacyPhoto(photo) {
   if(!wallUnlocked)return;
-  if(!confirm('Move this photo to your Google Drive Progress Photos folder?'))return;
+  if(!await askConfirm('Move this photo to your Google Drive Progress Photos folder?'))return;
   try {
     if(!googleConnected()){notify('Lock the wall and reconnect Google Drive from Body.');return;}
     const blob=await (await fetch(photo.src)).blob();
@@ -632,7 +663,7 @@ function settings() {
       const data=JSON.parse(await imp.files[0].text());
       const isObj = v => v && typeof v === 'object' && !Array.isArray(v);
       if(data.version!==1||!isObj(data.sessions)||!isObj(data.body)||!Array.isArray(data.photos)||!isObj(data.settings))throw new Error();
-      if(!confirm('Replace this device’s current local log with the backup?'))return;
+      if(!await askConfirm('Replace this device’s current local log with the backup?'))return;
       const base=emptyState();state={...base,...data,settings:{...base.settings,...data.settings,clientId:data.settings.clientId||DEFAULT_CLIENT_ID}};accessToken='';await persist();notify('Backup imported.');render();
     }catch{notify('That backup could not be imported.');}
   };
@@ -762,7 +793,7 @@ async function places(groups, {createMissing=false}={}){
   let book=await openBook();const found=new Map(), missing=[];
   for(const g of groups){const p=await locate(book,g);if(p)found.set(g,p);else missing.push(g);}
   if(missing.length){
-    if(!createMissing && !confirm('Your sheet has no place for: '+missing.join(', ')+'. Add new tabs for these? Your existing tabs stay as they are.'))return null;
+    if(!createMissing && !await askConfirm('Your sheet has no place for: '+missing.join(', ')+'. Add new tabs for these? Your existing tabs stay as they are.'))return null;
     for(const g of missing){
       const header=g==='Nutrition'?['Date','Weight','Calories','Protein','Carbs','Fat']:['Date','Exercise','Weight','Reps','Sets','Top Set',...(g==='Bench'?['Paused']:[]),'Notes'];
       if(g==='Accessories')header.splice(5,1);
@@ -815,7 +846,7 @@ async function syncSets() {
       for(const [f,i] of writes)data.push({range:rangeName(p.tab,columnName(i)+(row+1)),values:[[values[f]]]});
     }
     const summary=[...plan].map(([tab,row])=>'“'+tab+'” starting at row '+row).join(', ');
-    if(!confirm('Add '+pending.length+' completed sets to '+summary+'? Existing entries are not changed.')){notify('Nothing was sent.');return;}
+    if(!await askConfirm('Add '+pending.length+' completed sets to '+summary+'? Existing entries are not changed.')){notify('Nothing was sent.');return;}
     await writeCells(where.book,data,lastRows);
     for(const {x} of pending){x.synced=true;x.at=Date.now();}
     await persist();render();notify('Added '+pending.length+' sets to '+[...plan.keys()].join(', ')+'.');
@@ -971,7 +1002,7 @@ async function appendCloudEvents(events) {
 }
 async function enableCloud() {
   if(!await ensureGoogle())return;
-  if(!confirm('Enable cloud sync to your connected Google Sheet? Workout history and daily entries will be readable by anyone who can access that sheet. Existing cloud entries win on conflicts.'))return;
+  if(!await askConfirm('Enable cloud sync to your connected Google Sheet? Workout history and daily entries will be readable by anyone who can access that sheet. Existing cloud entries win on conflicts.'))return;
   state.cloud={enabled:true,initialized:false,versions:{},pending:[]};
   cloudBaseline=snapshotEntities(cloudEntities());
   await persistRaw(false);
@@ -1063,7 +1094,7 @@ function programEditor(stack){
       save(plan);
     }catch(e){notify(e.message);}
   },'primary section-gap');
-  button('Use the sample split',c,()=>{if(confirm('Replace your program with the sample split? Logged workouts stay.'))save(structuredClone(DEFAULT_PROGRAM));},'section-gap');
+  button('Use the sample split',c,async()=>{if(await askConfirm('Replace your program with the sample split? Logged workouts stay.'))save(structuredClone(DEFAULT_PROGRAM));},'section-gap');
 }
 
 // Linking a sheet: drive.file only grants access to files the person picks or this app creates.
@@ -1098,7 +1129,7 @@ async function chooseSheet(){
   }catch(e){notify(e.message||'Could not open Google Drive.');}
 }
 async function createSheet(){
-  if(state.settings.sheetId && !confirm('Create a new empty sheet and link it instead of “'+(state.settings.sheetName||'your current sheet')+'”?'))return;
+  if(state.settings.sheetId && !await askConfirm('Create a new empty sheet and link it instead of “'+(state.settings.sheetName||'your current sheet')+'”?'))return;
   if(!await signedIn())return;
   notify('Creating your sheet…');
   try{
@@ -1289,7 +1320,7 @@ window.workspace={
       const run=(mode,action)=>new Promise((resolve,reject)=>{const tx=db.transaction('workspace',mode),r=action(tx.objectStore('workspace'));tx.oncomplete=()=>resolve(r?.result);tx.onerror=()=>reject(tx.error);});
       const mine=await run('readonly',s=>s.get(next));
       const used=Object.values(state.sessions).some(s=>Object.values(s.sets).some(x=>x.done))||Object.keys(state.body).length||state.program||state.photos.length||state.settings.sheetId;
-      if(!mine&&used&&confirm('Move the log saved in this browser into this account? Choose OK only if it is yours.'))
+      if(!mine&&used&&await askConfirm('Move the log saved in this browser into this account? Choose OK only if it is yours.'))
         await run('readwrite',s=>{s.put(structuredClone(state),next);s.put(emptyState(),'state');});
     }
     location.reload();
