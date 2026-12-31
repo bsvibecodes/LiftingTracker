@@ -189,7 +189,7 @@ function train() {
       const r=field(row,'Reps','number',x.r);r.min='0';r.step='1';r.placeholder=target.r;r.inputMode='numeric';
       w.disabled=r.disabled=!!x.synced;
       const check=button('✓',row,()=>{
-        if(!x.done && (r.value==='' || !Number.isInteger(+r.value) || +r.value<0 || w.value==='' || +w.value<0)) {
+        if(!x.done && (r.value==='' || !Number.isInteger(+r.value) || +r.value<0 || w.value==='' || !Number.isFinite(+w.value) || +w.value<0)) {
           notify('Enter a valid weight and rep count first.');r.focus();return;
         }
         x.w=+w.value;x.r=+r.value;x.done=!x.done;x.at=Date.now();
@@ -214,7 +214,7 @@ function train() {
   const done=plan.reduce((n,ex)=>n+ex.s.filter((_,i)=>s.sets[variantName(ex,s)+'|'+i]?.done).length,0),total=plan.reduce((n,e)=>n+e.s.length,0);
   el('div',done+' / '+total,overview,'stat');
   el('p','Sets logged',overview,'muted');
-  const bar=el('div',null,overview,'progress-track');el('i',null,bar).style.width=(done/total*100)+'%';
+  const bar=el('div',null,overview,'progress-track');el('i',null,bar).style.width=(total?done/total*100:0)+'%';
   const sync=card(support,'Google Sheets','session-panel');
   el('p','Send completed sets when you are ready.',sync,'muted');
   button('Add sets to sheet',sync,()=>syncSets(), 'primary wide section-gap');
@@ -245,7 +245,22 @@ function updateTimer() {
   d.textContent=timerEnd && !left?'Rest complete':clock(left);
 }
 setInterval(updateTimer,250);
-let bodyDate='';
+let bodyDate='', photoMeal=null;
+const PHOTO_CAP=20;
+const photosUsed=()=>state.aiUse?.day===localDate()?state.aiUse.count:0;
+async function estimatePhoto(file){
+  const problem=window.photoEstimate?window.photoEstimate.ready():'Photo estimates could not load. Check your connection.';
+  if(problem){notify(problem);return;}
+  if(photosUsed()>=PHOTO_CAP){notify('You’ve used all '+PHOTO_CAP+' photos for today. You can still add food by hand.');return;}  
+  notify('Estimating…');
+  try{
+    const found=await window.photoEstimate.run(file);
+    if(!found.food){notify('No food was found in that photo.');return;}
+    state.aiOk=true;
+    state.aiUse={day:localDate(),count:photosUsed()+1};persist();
+    photoMeal=found;render();notify('Rough estimate filled in. Check the numbers, then tap Add to day’s total.');
+  }catch(e){console.warn(e);notify('Photo estimates are unavailable right now. You can still add food by hand.');}
+}
 function body() {
   const when=bodyDate||localDate();
   hero('DAILY LOG','Body','Keep optional daily notes and measurements on this device.');
@@ -268,14 +283,16 @@ function body() {
   el('p','Enter one meal or snack. It’s added to the totals for '+when+'.',food,'muted');
   const foodGrid=el('div',null,food,'field-grid'), meal={};
   for(const [key,label] of [['calories','Calories'],['protein','Protein (g)'],['carbs','Carbs (g)'],['fat','Fat (g)']]) {
-    const input=field(foodGrid,label,'number','');input.min='0';input.step='any';meal[key]=input;
+    const input=field(foodGrid,label,'number',photoMeal?Math.round(photoMeal[key]):'');input.min='0';input.step='any';meal[key]=input;
   }
+  const snap=field(food,'Or estimate from a photo ('+(PHOTO_CAP-photosUsed())+' left today)','file','');snap.accept='image/*';
+  snap.onchange=()=>{if(snap.files[0])estimatePhoto(snap.files[0]);};
   button('Add to day’s total',food,()=>{
     const added=Object.entries(meal).filter(([,i])=>i.value!=='');
     if(!added.length||added.some(([,i])=>!(+i.value>=0&&Number.isFinite(+i.value)))){notify('Enter at least one positive number.');return;}
     const next={...state.body[when]};
     for(const [k,i] of added)next[k]=Math.round(((next[k]||0)+Number(i.value))*10)/10;
-    next.at=Date.now();state.body[when]=next;
+    next.at=Date.now();state.body[when]=next;photoMeal=null;
     persist();render();notify('Added. Total for '+when+': '+(next.calories||0)+' calories.');
   },'primary section-gap');
   planCard(el('div',null,$('view'),'section-gap'));
@@ -359,7 +376,6 @@ function planCard(stack){
     const next={mode:select.value,goal:+goal.value,end:end.value,height:+height.value,protein:+protein.value};
     const problem=planProblem(next,t.weight)||(next.end<=today?'Pick a date in the future.':'');
     if(problem){notify(problem);return;}
-    if(next.mode==='cut'&&!confirm('Cutting plans are for adults only. Are you 18 or older? OK means yes.'))return;
     save({...next,calories:suggestPlan(t,next,today).calories,setOn:today});
   },'primary section-gap');
   if(p){
@@ -446,7 +462,8 @@ function settings() {
     if(!imp.files[0])return;
     try {
       const data=JSON.parse(await imp.files[0].text());
-      if(data.version!==1||!data.sessions||!data.body||!Array.isArray(data.photos)||!data.settings)throw new Error();
+      const isObj = v => v && typeof v === 'object' && !Array.isArray(v);
+      if(data.version!==1||!isObj(data.sessions)||!isObj(data.body)||!Array.isArray(data.photos)||!isObj(data.settings))throw new Error();
       if(!confirm('Replace this device’s current local log with the backup?'))return;
       state=data;state.settings.clientId=state.settings.clientId||DEFAULT_CLIENT_ID;accessToken='';await persist();notify('Backup imported.');render();
     }catch{notify('That backup could not be imported.');}
@@ -1099,7 +1116,7 @@ window.workspace={
     location.reload();
     return true;
   },
-  export:()=>({sessions:state.sessions,body:state.body,nutritionPlan:state.nutritionPlan||null,program:state.program||null,programAt:state.programAt||0}),
+  export:()=>({sessions:state.sessions,body:state.body,aiUse:state.aiUse||null,nutritionPlan:state.nutritionPlan||null,program:state.program||null,programAt:state.programAt||0}),
   merge(remote){
     let changed=false;
     const take=(to,key,v)=>{if(v && (!to[key] || (v.at||0)>(to[key].at||0))){to[key]=v;changed=true;}};
@@ -1108,6 +1125,8 @@ window.workspace={
       for(const [k,x] of Object.entries(s.sets||{}))take(mine.sets,k,x);
     }
     for(const [d,v] of Object.entries(remote.body||{}))take(state.body,d,v);
+    const use=remote.aiUse;
+    if(use?.day===localDate()&&use.count>photosUsed()){state.aiUse=use;changed=true;}
     if((remote.nutritionPlan?.at||0)>(state.nutritionPlan?.at||0)){state.nutritionPlan=remote.nutritionPlan;changed=true;}
     if((remote.programAt||0)>(state.programAt||0)){state.program=remote.program;state.programAt=remote.programAt;changed=true;}
     if(changed){captureCloudChanges();persistRaw(true);render();}
