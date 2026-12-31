@@ -11,3 +11,12 @@
   .support .timer-panel .panel-title{display:block}
   .support .timer-panel .timer-actions{flex:1}
 }
+
+/* Date entry and inline feedback */
+.date-field{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end;position:relative}
+.date-field label{min-width:0}
+.date-field input{margin-top:4px}
+.date-field .date-picker-native{position:absolute;right:0;bottom:0;width:1px;height:1px;min-height:0;padding:0;border:0;opacity:0;pointer-events:none}
+.date-calendar{min-height:42px;padding:8px 12px}
+.inline-status{font-size:.9rem;color:var(--green);margin-top:8px}
+.inline-status:empty{display:none}
