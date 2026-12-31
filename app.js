@@ -245,11 +245,13 @@ function updateTimer() {
   d.textContent=timerEnd && !left?'Rest complete':clock(left);
 }
 setInterval(updateTimer,250);
+let bodyDate='';
 function body() {
+  const when=bodyDate||localDate();
   hero('DAILY LOG','Body','Keep optional daily notes and measurements on this device.');
   const c=card($('view'),'Daily entry');
-  const d=field(c,'Date','date',date);d.onchange=()=>{if(d.value){date=d.value;render();}};
-  const data=state.body[date]||{};
+  const d=field(c,'Date','date',when);d.onchange=()=>{if(d.value){bodyDate=d.value===localDate()?'':d.value;render();}};
+  const data=state.body[when]||{};
   const grid=el('div',null,c,'field-grid');
   const fields={};
   for(const [key,label] of [['weight','Weight (lb)'],['calories','Calories'],['protein','Protein (g)'],['carbs','Carbs (g)'],['fat','Fat (g)']]) {
@@ -257,11 +259,26 @@ function body() {
   }
   button('Save daily entry',c,()=>{
     if(Object.values(fields).some(i=>i.value!=='' && (+i.value<0 || !Number.isFinite(+i.value)))){notify('Enter valid positive values.');return;}
-    state.body[date]=Object.fromEntries(Object.entries(fields).filter(([,i])=>i.value!=='').map(([k,i])=>[k,+i.value]));
-    state.body[date].at=Date.now();
-    persist();notify('Daily entry saved on this device.');
+    state.body[when]=Object.fromEntries(Object.entries(fields).filter(([,i])=>i.value!=='').map(([k,i])=>[k,+i.value]));
+    state.body[when].at=Date.now();
+    persist();render();notify('Daily entry saved on this device.');
   },'primary section-gap');
   button('Send entry to Nutrition sheet',c,()=>syncBody(),'section-gap');
+  const food=card($('view'),'Add food','section-gap');
+  el('p','Enter one meal or snack. It’s added to the totals for '+when+'.',food,'muted');
+  const foodGrid=el('div',null,food,'field-grid'), meal={};
+  for(const [key,label] of [['calories','Calories'],['protein','Protein (g)'],['carbs','Carbs (g)'],['fat','Fat (g)']]) {
+    const input=field(foodGrid,label,'number','');input.min='0';input.step='any';meal[key]=input;
+  }
+  button('Add to day’s total',food,()=>{
+    const added=Object.entries(meal).filter(([,i])=>i.value!=='');
+    if(!added.length||added.some(([,i])=>!(+i.value>=0&&Number.isFinite(+i.value)))){notify('Enter at least one positive number.');return;}
+    const next={...state.body[when]};
+    for(const [k,i] of added)next[k]=Math.round(((next[k]||0)+Number(i.value))*10)/10;
+    next.at=Date.now();state.body[when]=next;
+    persist();render();notify('Added. Total for '+when+': '+(next.calories||0)+' calories.');
+  },'primary section-gap');
+  planCard(el('div',null,$('view'),'section-gap'));
   const p=card($('view'),'Progress photos','section-gap');
   el('p','Optional photos stay in this device’s browser storage and are included in your backup.',p,'muted');
   const pose=el('select',null,el('label','Photo view',p));
@@ -273,7 +290,7 @@ function body() {
       const bitmap=await createImageBitmap(file.files[0]), scale=Math.min(1,1600/Math.max(bitmap.width,bitmap.height));
       const canvas=document.createElement('canvas');canvas.width=Math.round(bitmap.width*scale);canvas.height=Math.round(bitmap.height*scale);
       canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height);bitmap.close();
-      state.photos.push({id:uid(),date,pose:pose.value,src:canvas.toDataURL('image/jpeg',.82)});
+      state.photos.push({id:uid(),date:when,pose:pose.value,src:canvas.toDataURL('image/jpeg',.82)});
       await persist();notify('Photo saved locally.');render();
     } catch {notify('Could not save the photo. Check available device storage.');}
   };
@@ -297,7 +314,7 @@ function chart(parent,points) {
 const bmiOf=(lb,inches)=>703*lb/(inches*inches);
 function bodyTrend(body,today){
   const rows=Object.entries(body).map(([d,v])=>({x:(Date.parse(d)-Date.parse(today))/86400000,w:v.weight,c:v.calories}))
-    .filter(r=>r.x<=0&&r.x>-21&&r.w>0&&r.c>0).sort((a,b)=>a.x-b.x);
+    .filter(r=>r.x<0&&r.x>=-21&&r.w>0&&r.c>0).sort((a,b)=>a.x-b.x);
   if(rows.length<5||rows.at(-1).x-rows[0].x<6)return {count:rows.length};
   const mean=k=>rows.reduce((t,r)=>t+r[k],0)/rows.length, mx=mean('x'), mw=mean('w');
   const slope=rows.reduce((t,r)=>t+(r.x-mx)*(r.w-mw),0)/rows.reduce((t,r)=>t+(r.x-mx)**2,0);
@@ -318,10 +335,9 @@ function macros(calories,weight,p){
 const proteinRange=mode=>mode==='cut'?[.9,1]:[.7,1];
 function planProblem(p,weight){
   const [low,high]=proteinRange(p.mode);
-  if(!(p.age>0&&p.height>0&&p.goal>0&&p.end))return 'Fill in every box.';
+  if(!(p.height>0&&p.goal>0&&p.end))return 'Fill in every box.';
   if(!(p.protein>=low&&p.protein<=high))return 'Protein for this goal is '+low+' to '+high+' g per lb.';
-  if(p.mode==='cut'&&p.age<18)return 'Cutting plans are only for adults. A doctor or dietitian can help.';
-  if(p.mode==='cut'&&(bmiOf(weight,p.height)<18.5||bmiOf(p.goal,p.height)<18.5))return 'That weight is in the underweight range, so no cutting plan is shown. Please talk to a doctor.';
+  if(p.mode==='cut'&&(bmiOf(weight,p.height)<18.5||bmiOf(p.goal,p.height)<18.5))return 'That weight is very low for your height, so no cutting plan is shown.';
   if(p.mode==='cut'&&p.goal>=weight)return 'For a cut, the goal weight must be below your current weight.';
   if(p.mode==='bulk'&&p.goal<=weight)return 'For a bulk, the goal weight must be above your current weight.';
   return '';
@@ -335,14 +351,15 @@ function planCard(stack){
   for(const m of ['cut','maintain','bulk'])el('option',m[0].toUpperCase()+m.slice(1),select).value=m;
   select.value=p?.mode||'maintain';
   const goal=field(c,'Goal weight (lb)','number',p?.goal||''), end=field(c,'Target date','date',p?.end||'');
-  const age=field(c,'Age','number',p?.age||''), height=field(c,'Height (inches)','number',p?.height||'');
+  const height=field(c,'Height (inches)','number',p?.height||'');
   const protein=field(c,'Protein (g per lb)','number',p?.protein||(select.value==='cut'?1:.8));protein.step='0.05';
   select.onchange=()=>{protein.value=select.value==='cut'?1:.8;};
   const save=plan=>{state.nutritionPlan={...plan,at:Date.now()};persist();render();};
   button(p?'Save new goal':'Make my plan',c,()=>{
-    const next={mode:select.value,goal:+goal.value,end:end.value,age:+age.value,height:+height.value,protein:+protein.value};
+    const next={mode:select.value,goal:+goal.value,end:end.value,height:+height.value,protein:+protein.value};
     const problem=planProblem(next,t.weight)||(next.end<=today?'Pick a date in the future.':'');
     if(problem){notify(problem);return;}
+    if(next.mode==='cut'&&!confirm('Cutting plans are for adults only. Are you 18 or older? OK means yes.'))return;
     save({...next,calories:suggestPlan(t,next,today).calories,setOn:today});
   },'primary section-gap');
   if(p){
@@ -358,13 +375,12 @@ function planCard(stack){
         button('Update to '+s.calories+' calories',c,()=>save({...p,calories:s.calories,setOn:today}),'section-gap');
     }
   }
-  el('p','Estimates only, not medical advice. If you are pregnant, have a medical condition or have had an eating disorder, ask a doctor or dietitian instead.',c,'muted');
+  el('p','Estimates only, not medical advice. Don’t use this planner if you are pregnant, have a medical condition or have had an eating disorder.',c,'muted');
 }
 
 function progress() {
   hero('LIFTING TRENDS','Progress','Estimated one-rep maximums from your logged sets.');
   const stack=el('div',null,$('view'),'stack');
-  planCard(stack);
   const records=allRecords();
   for(const lift of LIFTS) {
     const by={};
@@ -613,28 +629,33 @@ const dayOf=v=>{
 };
 async function syncBody() {
   if(!await ensureGoogle())return;
-  const entry=state.body[date];
+  const when=bodyDate||localDate(), entry=state.body[when];
   if(!entry||!Object.keys(entry).length){notify('Save a daily entry first.');return;}
   try {
     const where=await places(['Nutrition']);
     if(!where){notify('Nothing was sent.');return;}
     const p=where.found.get('Nutrition'), skip=formulaColumns(p);
-    let row=p.grid.findIndex((r,i)=>i>p.header&&dayOf(r?.[p.cols.date]??'')===date);
+    let row=p.grid.findIndex((r,i)=>i>p.header&&dayOf(r?.[p.cols.date]??'')===when);
     const isNew=row<0;
     if(isNew)row=lastUsedRow(p,['date','weight','calories','protein','carbs','fat'],skip)+1;
-    const data=[];let kept=0;
+    const data=[], changes=[];
     const kg=/kg/i.test(String(p.grid[p.header]?.[p.cols.weight]??''));
     for(const f of ['date','weight','calories','protein','carbs','fat']){
-      const i=p.cols[f];let v=f==='date'?date:entry[f];
+      const i=p.cols[f];let v=f==='date'?when:entry[f];
       if(i===undefined||skip.has(i)||v===undefined||v===''||v===null)continue;
       if(f==='weight'&&kg)v=Math.round(Number(v)*4.5359237)/10;
-      if(!blank(p.grid[row]?.[i])){if(f!=='date')kept++;continue;}
+      const old=p.grid[row]?.[i];
+      if(!blank(old)){
+        if(f==='date'||Number(old)===Number(v))continue;
+        changes.push(f+' '+old+' → '+v);
+      }
       data.push({range:rangeName(p.tab,columnName(i)+(row+1)),values:[[v]]});
     }
-    if(!data.length){notify('Nothing new to add. Your sheet already has values for this date.');return;}
-    if(!confirm('Send this entry to “'+p.tab+'” row '+(row+1)+'? Only empty cells are filled.'))return;
+    if(!data.length){notify('Your sheet is already up to date for '+when+'.');return;}
+    const question=changes.length?'Replace these values on “'+p.tab+'” row '+(row+1)+'? '+changes.join(', '):'Send this entry to “'+p.tab+'” row '+(row+1)+'?';
+    if(!confirm(question))return;
     await writeCells(where.book,data,new Map([[p.tab,row+1]]));
-    notify('Daily entry sent to “'+p.tab+'”.'+(kept?' Kept '+kept+' value(s) already there.':''));
+    notify('Daily entry sent to “'+p.tab+'”.');
   }catch(e){notify('Could not confirm the daily sync. Check your sheet. '+e.message);}
 }
 function cloudEntities() {
