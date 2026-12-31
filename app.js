@@ -354,17 +354,21 @@ function body() {
   const p=card($('view'),'Progress photos','section-gap');
   el('p','Your photo wall opens after device verification. New photos are saved to your Google Drive.',p,'muted');
   el('p','Photos in Google Drive remain accessible to people who have access to that Drive folder.',p,'muted');
+  if(!googleConnected()) {
+    el('p','Connect Google Drive before opening or uploading photos.',p,'muted');
+    button('Connect Google Drive',p,()=>connectGoogle(),'primary section-gap');
+  }
   button('View progress photos',p,()=>openPhotoWall(),'primary section-gap');
   const pose=el('select',null,el('label','Photo view',p));
   for(const name of ['Front','Side','Back']){const o=el('option',name,pose);o.value=name;}
-  const file=field(p,'Upload a progress photo','file','');file.accept='image/*';
+  const file=field(p,'Upload a progress photo','file','');file.accept='image/*';file.disabled=!googleConnected();
   file.onchange=async()=>{
     if(!file.files[0])return;
     const selected=file.files[0], chosenPose=pose.value;
     file.disabled=true;pose.disabled=true;
     try {
       await photoUser();
-      if(!await ensureGoogle())return;
+      if(!googleConnected()){notify('Connect Google Drive first.');return;}
       notify('Uploading to Progress Photos…');
       const bitmap=await createImageBitmap(selected);
       const scale=Math.min(1,1600/Math.max(bitmap.width,bitmap.height));
@@ -402,13 +406,14 @@ function closePhotoWall() {
   wallUrls.clear();wallLoads.clear();
 }
 async function openPhotoWall() {
+  if(!googleConnected()){notify('Connect Google Drive first, then tap View progress photos.');return;}
   if(wallOpening)return;
   wallOpening=true;
   const originPage=page;
   try {
     const user=await photoUser();
     await window.progressVault.verify(user);
-    if(!await ensureGoogle())return;
+    if(!googleConnected()){notify('Google Drive connection expired. Connect again, then view photos.');return;}
     const photos=await window.progressVault.inventory(accessToken);
     const current=await photoUser();
     if(current.uid!==user.uid || page!==originPage || document.visibilityState!=='visible')return;
@@ -423,7 +428,7 @@ async function moveLegacyPhoto(photo) {
   if(!wallUnlocked)return;
   if(!confirm('Move this photo to your Google Drive Progress Photos folder?'))return;
   try {
-    if(!await ensureGoogle())return;
+    if(!googleConnected()){notify('Lock the wall and reconnect Google Drive from Body.');return;}
     const blob=await (await fetch(photo.src)).blob();
     const uploaded=await window.progressVault.upload(accessToken,blob,photo.pose,photo.date);
     state.photos=state.photos.filter(p=>p.id!==photo.id);state.photos.push(uploaded);
@@ -648,25 +653,37 @@ function loadGoogle() {
   });
   return googleLoading;
 }
-async function connectGoogle() {
-  const clientId=DEFAULT_CLIENT_ID;
-  if(!clientId){notify('Google Sheets connection is not configured.');return false;}
-  try {
-    await loadGoogle();
-    return await new Promise(resolve=>{
+const googleConnected=()=>!!accessToken && Date.now()<tokenExpires;
+function connectGoogle() {
+  if(!DEFAULT_CLIENT_ID){notify('Google connection is not configured.');return Promise.resolve(false);}
+  // GIS must open its popup directly from a click. Loading the library or
+  // waiting for device verification first can consume the browser gesture.
+  if(!window.google?.accounts?.oauth2) {
+    notify('Loading Google connection. Please tap Connect again when it is ready.');
+    loadGoogle().then(()=>notify('Google connection is ready. Tap Connect again.'))
+      .catch(e=>notify(e.message||'Could not load Google connection.'));
+    return Promise.resolve(false);
+  }
+  return new Promise(resolve=>{
+    try {
       const client=google.accounts.oauth2.initTokenClient({
-        client_id:clientId,scope:'https://www.googleapis.com/auth/drive.file',
+        client_id:DEFAULT_CLIENT_ID,scope:'https://www.googleapis.com/auth/drive.file',
         callback:response=>{
           if(response.error||!response.access_token){notify('Google connection was not completed.');resolve(false);return;}
           accessToken=response.access_token;tokenExpires=Date.now()+Number(response.expires_in||3600)*1000-60000;
-          notify('Google Sheets connected.');render();resolve(true);
+          notify('Google connected.');render();resolve(true);
           if(state.cloud?.enabled)cloudSync();
         },
-        error_callback:()=>{notify('Google connection was closed or could not open.');resolve(false);}
+        error_callback:error=>{
+          notify(error?.type==='popup_failed_to_open'
+            ?'Google could not open its sign-in window. Allow popups for this site, then tap Connect again.'
+            :'Google sign-in was closed. Tap Connect to try again.');
+          resolve(false);
+        }
       });
       client.requestAccessToken();
-    });
-  }catch(e){notify(e.message||'Could not connect to Google Sheets.');return false;}
+    } catch(e){notify(e.message||'Could not connect to Google.');resolve(false);}
+  });
 }
 async function ensureGoogle() {
   if(accessToken && Date.now()<tokenExpires)return true;
