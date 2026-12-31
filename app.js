@@ -561,16 +561,52 @@ function chart(parent,points) {
 }
 // Calorie and macro plan (pounds). The maths lives in plan.js.
 const bmiOf=(lb,inches)=>703*lb/(inches*inches);
-let planDraft=null;
-function latestAppWeight(){
-  const today=localDate();
-  const d=Object.keys(state.body).filter(k=>k<=today&&state.body[k].weight>0).sort().at(-1);
-  return d?state.body[d].weight:'';
+let planDraft=null, sheetHistoryLoaded=false;
+const DAYS_NEEDED=5;
+const daysAgo=n=>{const d=new Date();d.setDate(d.getDate()-n);return localDate(d);};
+// Sheet rows fill the gaps; anything saved in the app for the same day wins.
+function history(){
+  const all={};
+  for(const source of [state.sheetHistory||{},state.body])
+    for(const [date,v] of Object.entries(source))
+      for(const k of ['weight','calories'])if(v[k]>0)(all[date]||={})[k]=v[k];
+  return all;
+}
+// The last seven days, today included.
+function weekStats(){
+  const all=history(), mean=a=>a.reduce((t,x)=>t+x,0)/a.length;
+  const pick=(from,to,k)=>{const out=[];for(let i=from;i<=to;i++){const v=all[daysAgo(i)]?.[k];if(v>0)out.push(v);}return out;};
+  const weights=pick(0,6,'weight'), calories=pick(1,7,'calories');
+  return {days:weights.length,weight:weights.length?Math.round(mean(weights)*10)/10:'',calories:calories.length?Math.round(mean(calories)):null};
+}
+// Compares this week's average with where the saved plan expected it to be.
+function checkIn(p,week){
+  if(p?.v!==2||!p.setOn)return null;
+  const elapsed=Math.round((Date.parse(localDate())-Date.parse(p.setOn))/86400000);
+  if(elapsed<7)return {text:'Your first check-in is in '+(7-elapsed)+(elapsed===6?' day.':' days.')};
+  const start=+p.weight, goal=p.mode==='maintain'?start:+p.goal[p.mode];
+  const planned=p.mode==='maintain'?null:planResult(p);
+  if(planned?.error)return null;
+  const rate=p.mode==='maintain'?0:(goal-start)/planned.weeks;
+  const passed=p.mode==='maintain'?0:Math.min(elapsed/7,planned.weeks);
+  // The average describes the middle of the week, about half a week ago.
+  const expected=start+rate*Math.max(0,passed-3/7);
+  const gap=week.weight-expected, slack=Math.max(1,start*.005);
+  const summary='This week: '+week.weight+' lb average, plan expected about '+expected.toFixed(1)+' lb.'+(week.calories?' Logged calories averaged '+week.calories+' a day.':'');
+  if(p.mode!=='maintain'&&(p.mode==='cut'?week.weight<=goal:week.weight>=goal))return {text:summary+' You reached your goal weight. Pick Maintain or set a new goal.'};
+  if(Math.abs(gap)<=slack)return {text:summary+' You are on track.'};
+  if(p.mode==='maintain')return {text:summary+' Your weight has moved '+(gap>0?'up.':'down.'),update:{weight:week.weight},label:'Recalculate at '+week.weight+' lb'};
+  const behind=p.mode==='cut'?gap>0:gap<0;
+  const weeks=Math.max(1,Math.ceil(Math.abs(goal-week.weight)/Math.abs(rate)));
+  let text=summary+(behind?' You are behind plan.':' You are ahead of plan.');
+  const target=planResult(p).calories;
+  if(behind&&week.calories&&Math.abs(week.calories-target)<=100)text+=' You ate close to your goal, so your activity level may be set too high or too low.';
+  return {text,update:{weight:week.weight,weeks:{...p.weeks,[p.mode]:weeks}},label:'Update plan: '+weeks+(weeks===1?' week':' weeks')+' to go'};
 }
 function newDraft(){
   const p=state.nutritionPlan;
   if(p?.v===2)return structuredClone(p);
-  return {v:2,mode:'maintain',weight:latestAppWeight(),height:p?.height||'',age:'',sex:'',activity:'',goal:{cut:'',bulk:''},weeks:{cut:12,bulk:16},custom:{}};
+  return {v:2,mode:'maintain',weight:'',height:p?.height||'',age:'',sex:'',activity:'',goal:{cut:'',bulk:''},weeks:{cut:12,bulk:16},custom:{}};
 }
 // Everything shown is worked out from the draft, so calories can never be typed in.
 function planResult(d){
@@ -604,11 +640,14 @@ function planCard(stack){
   const box=el('div',null,c);
   planDraft ||= newDraft();
   const draw=()=>{
-    const d=planDraft;
+    const d=planDraft ||= newDraft();
     box.replaceChildren();
+    const week=weekStats(), locked=week.days<DAYS_NEEDED;
+    d.weight=week.weight;
+    box.className=locked?'plan-locked':'';
     const grid=el('div',null,box,'field-grid');
     const bind=(input,key)=>{input.onchange=()=>{d[key]=input.value;draw();};};
-    const weight=field(grid,'Current weight (lb)','number',d.weight);weight.step='0.1';bind(weight,'weight');
+    field(grid,'7-day average weight (lb)','number',d.weight).readOnly=true;
     bind(field(grid,'Height (inches)','number',d.height),'height');
     bind(field(grid,'Age','number',d.age),'age');
     const choose=(label,key,options)=>{
@@ -618,7 +657,19 @@ function planCard(stack){
     };
     choose('Sex','sex',[['male','Male'],['female','Female']]);
     choose('Activity level','activity',Object.entries(Planner.ACTIVITY).map(([k,a])=>[k,a.label]));
-    button('Use latest weight from my sheet',box,()=>sheetWeight(draw),'section-gap');
+    button('Refresh from my sheet',box,()=>loadSheetHistory(draw),'section-gap');
+    const review=!locked&&checkIn(state.nutritionPlan,week);
+    if(review){
+      const panel=el('div',null,box,'check-in section-gap');
+      el('h3','Weekly check-in',panel);el('p',review.text,panel,'muted');
+      if(review.update)button(review.label,panel,()=>{
+        const next={...structuredClone(state.nutritionPlan),...review.update,setOn:localDate(),at:Date.now()};
+        const result=planResult(next);
+        if(result.error){notify(result.error);return;}
+        if(next.mode!=='maintain')next.weeks[next.mode]=result.weeks;
+        state.nutritionPlan=next;planDraft=null;persist();render();notify('Plan updated.');
+      },'section-gap');
+    }
 
     const modes=el('div',null,box,'plan-modes section-gap');
     const r=planResult(d);
@@ -679,28 +730,46 @@ function planCard(stack){
       box.append(total);show(m);
       if(d.custom[d.mode])button('Reset to recommended macros',box,()=>{delete d.custom[d.mode];draw();},'section-gap');
       button('Set as my daily goals',box,()=>{
-        state.nutritionPlan={...structuredClone(d),at:Date.now()};persist();render();notify('Daily goals saved.');
+        state.nutritionPlan={...structuredClone(d),setOn:localDate(),at:Date.now()};persist();render();notify('Daily goals saved.');
       },'primary wide section-gap');
     }
     el('p','Estimates only, not medical advice. Don’t use this planner if you are pregnant, have a medical condition or have had an eating disorder.',box,'muted section-gap');
+    if(locked){
+      // Everything behind the lock is unreadable and can't be used.
+      const content=el('div',null,null,'plan-blur');content.append(...box.childNodes);
+      content.inert=true;content.setAttribute('aria-hidden','true');box.append(content);
+      const cover=el('div',null,box,'plan-lock');
+      el('div','🔒',cover,'lock-icon').setAttribute('aria-hidden','true');
+      el('h3','Log your weight on '+DAYS_NEEDED+' days to unlock',cover);
+      el('p',week.days+' of '+DAYS_NEEDED+' days logged in the last 7. Your weekly average keeps this accurate.',cover);
+      button('Load history from my sheet',cover,()=>loadSheetHistory(draw),'primary');
+    }
   };
+  // planDraft is re-read so a check-in or cloud update replaces it.
   draw();
+  if(!sheetHistoryLoaded&&state.settings.sheetId&&accessToken&&Date.now()<tokenExpires)loadSheetHistory(draw,true);
 }
-// Newest weigh-in by date in the linked Nutrition tab (rows may be out of order).
-async function sheetWeight(draw){
-  if(!state.settings.sheetId){notify('Link a Google Sheet in Settings first.');return;}
-  if(!await ensureGoogle()){notify('Connect Google Sheets first.');return;}
+// Reads dated weights and calories from the linked Nutrition tab (rows may be out of order).
+async function loadSheetHistory(draw,quiet){
+  const tell=text=>{if(!quiet)notify(text);};
+  if(!state.settings.sheetId){tell('Link a Google Sheet in Settings first.');return;}
+  if(!quiet&&!await ensureGoogle()){tell('Connect Google Sheets first.');return;}
+  sheetHistoryLoaded=true;
   try{
-    const p=await locate(await openBook(),'Nutrition');
-    if(!p||p.cols.weight===undefined||p.cols.date===undefined){notify('No date and weight columns found on a Nutrition tab.');return;}
-    const today=localDate();
-    const last=p.grid.slice(p.header+1).map(r=>({date:dayOf(r?.[p.cols.date]??''),weight:Number(r?.[p.cols.weight])}))
-      .filter(x=>x.date&&x.date<=today&&x.weight>0).sort((a,b)=>a.date.localeCompare(b.date)).at(-1);
-    if(!last){notify('No weigh-ins found in your sheet.');return;}
-    const kg=/kg/i.test(String(p.grid[p.header]?.[p.cols.weight]??''));
-    planDraft.weight=kg?Math.round(last.weight*22.0462)/10:last.weight;
-    draw();notify('Using your '+displayDate(last.date)+' weigh-in.');
-  }catch(e){notify('Could not read your sheet. '+e.message);}
+    const sheetId=state.settings.sheetId, p=await locate(await openBook(),'Nutrition');
+    if(!p||p.cols.weight===undefined||p.cols.date===undefined){tell('No date and weight columns found on a Nutrition tab.');return;}
+    const kg=/kg/i.test(String(p.grid[p.header]?.[p.cols.weight]??'')), today=localDate(), found={};
+    for(const r of p.grid.slice(p.header+1)){
+      const date=dayOf(r?.[p.cols.date]??''), w=Number(r?.[p.cols.weight]), c=Number(r?.[p.cols.calories]);
+      if(!date||date>today)continue;
+      const entry={};
+      if(w>0)entry.weight=kg?Math.round(w*22.0462)/10:w;
+      if(c>0)entry.calories=c;
+      if(Object.keys(entry).length)found[date]=entry;
+    }
+    if(sheetId!==state.settings.sheetId)return;
+    state.sheetHistory=found;await persist();draw();tell('Sheet history loaded.');
+  }catch(e){tell('Could not read your sheet. '+e.message);}
 }
 
 function progress() {
@@ -1226,7 +1295,7 @@ function loadPicker(){
 }
 const signedIn=async()=>(accessToken && Date.now()<tokenExpires) || await connectGoogle();
 function useSheet(id,name){
-  if(state.settings.sheetId!==id)state.cloud=null;
+  if(state.settings.sheetId!==id){state.cloud=null;state.sheetHistory={};sheetHistoryLoaded=false;}
   state.settings={...state.settings,sheetId:id,sheetName:name,clientId:state.settings.clientId||DEFAULT_CLIENT_ID};
   persist();render();
 }
