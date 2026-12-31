@@ -762,10 +762,12 @@ function programEditor(stack){
   const c=card(stack,'Workout program');
   el('p','One exercise per line, such as “Flat bench: 1x2-4, 2x5-7”. Leave rest days empty.',c,'muted');
   const inputs=WEEK.map(d=>{
-    const box=el('details',null,c,'section-gap');el('summary',d+(P[d]?' · '+P[d][0]:' · Rest'),box);
+    const box=el('details',null,c,'section-gap');const title=el('summary',d+(P[d]?' · '+P[d][0]:' · Rest'),box);
     const name=field(box,'Day name','text',P[d]?.[0]||'');
     const list=el('textarea',null,box);list.rows=8;list.value=P[d]?planText(P[d][1]):'';list.setAttribute('aria-label',d+' exercises');
     list.style.cssText='width:100%;box-sizing:border-box;font:inherit;padding:8px';
+    // Show the new day name in the heading when the person leaves the box, before saving.
+    name.onchange=()=>{title.textContent=d+' · '+(name.value.trim()||(list.value.trim()?'Workout':'Rest'));};
     return {d,name,list};
   });
   const save=plan=>{state.program=plan;state.programAt=Date.now();persist();render();notify('Program saved.');};
