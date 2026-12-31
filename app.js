@@ -490,7 +490,8 @@ async function connectGoogle() {
 }
 async function ensureGoogle() {
   if(accessToken && Date.now()<tokenExpires)return true;
-  notify('Connect Google Sheets in Settings before syncing.');return false;
+  if(!state.settings.sheetId){notify('Link a Google Sheet in Settings first.');return false;}
+  return connectGoogle();
 }
 async function sheetsAPI(path,method='GET',data) {
   const url='https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(state.settings.sheetId)+path;
@@ -1119,6 +1120,7 @@ async function start(){
     applyProgram();
     const todayCode=WEEK[(new Date().getDay()+6)%7];if(P[todayCode])day=todayCode;
     render();
+    loadGoogle().catch(()=>{});
     window.workspaceReady=true;
     window.dispatchEvent(new Event('workspace-ready'));
   }catch(e){notify('Could not open storage on this device. '+(e?.message||''));}
