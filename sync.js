@@ -72,11 +72,12 @@ authBtn?.addEventListener("click", async () => {
   }
 });
 
-function watch(user) {
+async function watch(user) {
   unsubscribe?.();
   unsubscribe = null;
   ready = false;
   clearTimeout(saveTimer);
+  if (await window.workspace.switchAccount(user?.uid || null)) return;
   clearTimeout(stuckTimer);
   if (authBtn) authBtn.textContent = user ? "Sign out" : "Sign in with Google";
   if (!user) return setStatus("Local workspace", "Saved on this device");
