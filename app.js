@@ -651,11 +651,30 @@ function planCard(stack){
       if(d.mode!=='maintain')pace+=' Pace: '+(Math.abs(w-d.goal[d.mode])/r.weeks).toFixed(1)+' lb per week.';
       el('p',pace,box,'muted');
       const row=el('div',null,box,'field-grid');
+      const macroInputs={}, total=el('p','',null,'muted');row.classList.add('macro-rows');
+      const floor=Math.max(0,Math.min(Math.round(w*Planner.MIN_FAT_PER_LB),Math.floor((r.calories-4*m.protein)/9)));
+      const range={
+        protein:[Math.min(m.protein,Math.round(w*.5)),Math.max(m.protein,Math.min(Math.round(w*1.5),Math.floor(r.calories/4)))],
+        carbs:[0,Math.max(m.carbs,Math.floor((r.calories-4*m.protein-9*floor)/4))],
+        fat:[Math.min(m.fat,floor),Math.max(m.fat,Math.floor((r.calories-4*m.protein)/9))]
+      };
+      const show=x=>{
+        for(const [k,pair] of Object.entries(macroInputs))for(const i of pair)i.value=x[k];
+        total.textContent='Macros add up to '+(x.protein*4+x.carbs*4+x.fat*9)+' of '+r.calories+' calories. Suggested protein: '+Math.round(w*(d.mode==='cut'?.9:.7))+'–'+Math.round(w)+' g.';
+      };
       for(const [key,label] of [['protein','Protein (g)'],['carbs','Carbs (g)'],['fat','Fat (g)']]){
         const input=field(row,label,'number',m[key]);input.min='0';input.step='1';
-        input.onchange=()=>{d.custom[d.mode]={...Planner.editMacro(m,key,input.value,r.calories,w),calories:r.calories};draw();};
+        const slider=el('input',null,input.parentElement,'macro-slider');
+        slider.type='range';[slider.min,slider.max]=range[key];slider.step='1';slider.value=m[key];slider.setAttribute('aria-label',label+' slider');
+        macroInputs[key]=[input,slider];
+        const edit=value=>Planner.editMacro(m,key,value,r.calories,w);
+        const save=value=>{d.custom[d.mode]={...edit(value),calories:r.calories};draw();};
+        input.onchange=()=>save(input.value);
+        // Dragging previews all three; letting go keeps them.
+        slider.oninput=()=>show(edit(slider.value));
+        slider.onchange=()=>save(slider.value);
       }
-      el('p','Macros add up to '+(m.protein*4+m.carbs*4+m.fat*9)+' of '+r.calories+' calories. Suggested protein: '+Math.round(w*(d.mode==='cut'?.9:.7))+'–'+Math.round(w)+' g.',box,'muted');
+      box.append(total);show(m);
       if(d.custom[d.mode])button('Reset to recommended macros',box,()=>{delete d.custom[d.mode];draw();},'section-gap');
       button('Set as my daily goals',box,()=>{
         state.nutritionPlan={...structuredClone(d),at:Date.now()};persist();render();notify('Daily goals saved.');

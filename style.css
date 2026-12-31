@@ -39,3 +39,5 @@
 .plan-mode.on{border-color:var(--gold);background:var(--card2)}
 .plan-weeks{display:grid;grid-template-columns:44px minmax(0,1fr) 44px;gap:6px}
 .plan-weeks input{text-align:center}
+.macro-slider{-webkit-appearance:auto;appearance:auto;background:transparent;border:0;padding:0;margin-top:8px;min-height:36px;accent-color:var(--gold)}
+.field-grid.macro-rows{grid-template-columns:1fr}
