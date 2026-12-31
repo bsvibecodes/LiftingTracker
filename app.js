@@ -457,7 +457,6 @@ async function openPhotoWall() {
 }
 async function moveLegacyPhoto(photo) {
   if(!wallUnlocked)return;
-  if(!await askConfirm('Move this photo to your Google Drive Progress Photos folder?'))return;
   try {
     if(!googleConnected()){notify('Lock the wall and reconnect Google Drive from Body.');return;}
     const blob=await (await fetch(photo.src)).blob();
