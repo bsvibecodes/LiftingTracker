@@ -135,6 +135,13 @@ function weekDate(code){
 }
 function train() {
   hero('WORKOUT LOG','Training','Log your sets, take a rest, and review your session.');
+  if(!days.length){
+    const c=card($('view'),'Set up your split');
+    el('p','You don’t have any workouts yet. Add your training days and exercises in Settings, under Workout program.',c,'muted');
+    el('p','Already use this app? Sign in from Settings to bring your log back.',c,'muted');
+    button('Go to Settings',c,()=>{page='Settings';notify('');render();},'primary');
+    return;
+  }
   const switcher=el('nav',null,$('view'),'days');switcher.setAttribute('aria-label','Training days');
   for(const d of days) {
     const b=button(d,switcher,()=>{day=d;date=weekDate(d);datePicked=false;notify('');render();});
@@ -726,11 +733,14 @@ async function cloudSync() {
 const WEEK=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
 const DEFAULT_PROGRAM=structuredClone(P);
 function applyProgram(){
-  const plan=state.program||DEFAULT_PROGRAM;
+  // People who already logged workouts keep the original split. Everyone else starts empty.
+  const hasLogged=(state.seedHistory||[]).length>0||Object.values(state.sessions).some(s=>s.day!=='extra'&&Object.values(s.sets).some(x=>x.done));
+  const plan=state.program||(hasLogged?DEFAULT_PROGRAM:{});
   for(const d of Object.keys(P))delete P[d];
   for(const d of WEEK)if(plan[d])P[d]=plan[d];
   days.length=0;days.push(...Object.keys(P));
-  if(!P[day])day=days[0];
+  const todayCode=WEEK[(new Date().getDay()+6)%7];
+  if(!P[day])day=P[todayCode]?todayCode:days[0];
 }
 const planText=list=>list.map(ex=>{
   const groups=[];
@@ -764,7 +774,7 @@ function programEditor(stack){
       save(plan);
     }catch(e){notify(e.message);}
   },'primary section-gap');
-  button('Restore the original split',c,()=>{if(confirm('Replace your program with the original split? Logged workouts stay.'))save(null);},'section-gap');
+  button('Use the sample split',c,()=>{if(confirm('Replace your program with the sample split? Logged workouts stay.'))save(structuredClone(DEFAULT_PROGRAM));},'section-gap');
 }
 
 // Linking a sheet: drive.file only grants access to files the person picks or this app creates.
