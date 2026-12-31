@@ -574,7 +574,6 @@ function newDraft(){
 function planResult(d){
   const user={weight:+d.weight,heightIn:+d.height,age:+d.age,sex:d.sex,activity:d.activity};
   if(!(user.weight>0&&user.heightIn>0&&user.age>0&&user.sex&&user.activity))return {error:'Fill in your details to see your calories.'};
-  if(user.age<18)return {error:'This planner is for adults 18 and over.'};
   const mode=d.mode, target=mode==='maintain'?0:+d.goal[mode];
   if(mode!=='maintain'&&!(target>0))return {error:'Enter a goal weight for your '+mode+'.'};
   if(mode==='cut'&&(bmiOf(user.weight,user.heightIn)<18.5||bmiOf(target,user.heightIn)<18.5))return {error:'That weight is very low for your height, so no cutting plan is shown.'};
@@ -630,7 +629,7 @@ function planCard(stack){
       goal.onchange=()=>{d.goal[mode]=goal.value;d.mode=mode;draw();};
       // Weeks can never go below the fastest safe pace.
       const user={weight:+d.weight,heightIn:+d.height,age:+d.age,sex:d.sex,activity:d.activity};
-      const ready=user.weight>0&&user.heightIn>0&&user.age>=18&&user.sex&&user.activity&&+d.goal[mode]>0;
+      const ready=user.weight>0&&user.heightIn>0&&user.age>0&&user.sex&&user.activity&&+d.goal[mode]>0;
       const lim=ready?Planner.weekLimits(mode,user,+d.goal[mode]):null;
       const min=lim?.min||1, max=Math.max(104,min);
       d.weeks[mode]=Math.min(max,Math.max(min,Math.round(d.weeks[mode])||min));
