@@ -166,12 +166,17 @@ window.progressVault = (() => {
     }
     return all.map(f=>({id:f.id,driveId:f.id,name:f.name,pose:f.appProperties.pose,date:f.appProperties.date}));
   }
-  async function upload(token,blob,pose,date) {
+  async function findLegacy(token,legacyId) {
+    const files=await list(token,"trashed = false and appProperties has { key='liftingTrackerLegacyId' and value="+quote(legacyId)+" }",'id,name,appProperties');
+    const f=files.find(x=>x.appProperties?.liftingTrackerProgressPhoto==='1');
+    return f?{id:f.id,driveId:f.id,name:f.name,pose:f.appProperties.pose,date:f.appProperties.date}:null;
+  }
+  async function upload(token,blob,pose,date,legacyId) {
     const view=String(pose).toLowerCase();
     if(!views.includes(view)||!/^\d{4}-\d{2}-\d{2}$/.test(date))throw new Error('Invalid photo view or date.');
     const parent=await folder(token),folders=await subfolders(token,parent),boundary='tracker_'+b64(challenge());
     const name=dateTitle(date);
-    const metadata={name,mimeType:'image/jpeg',parents:[folders[view]],appProperties:{liftingTrackerProgressPhoto:'1',pose,date}};
+    const metadata={name,mimeType:'image/jpeg',parents:[folders[view]],appProperties:{liftingTrackerProgressPhoto:'1',pose,date,...(legacyId?{liftingTrackerLegacyId:legacyId}:{})}};
     const body=new Blob(['--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n',
       JSON.stringify(metadata),'\r\n--'+boundary+'\r\nContent-Type: image/jpeg\r\n\r\n',
       blob,'\r\n--'+boundary+'--\r\n']);
@@ -194,5 +199,5 @@ window.progressVault = (() => {
     if(!parent)return [];
     return organize(token,parent,await subfolders(token,parent));
   }
-  return {verify,upload,download,inventory};
+  return {verify,upload,download,inventory,findLegacy};
 })();
