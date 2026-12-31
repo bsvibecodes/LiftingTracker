@@ -1,18 +1,10 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-app.js";
 import {
-  getAuth,
-  GoogleAuthProvider,
-  signInWithPopup,
-  onAuthStateChanged,
-  signOut
+  getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut
 } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-auth.js";
 import {
-  initializeFirestore,
-  persistentLocalCache,
-  persistentSingleTabManager,
-  doc,
-  setDoc,
-  onSnapshot
+  initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
+  doc, getDocFromServer, setDoc, onSnapshot
 } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
 
@@ -20,40 +12,87 @@ const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const provider = new GoogleAuthProvider();
 export const db = initializeFirestore(app, {
-  localCache: persistentLocalCache({ tabManager: persistentSingleTabManager() }),
+  localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
   experimentalAutoDetectLongPolling: true
 });
 
-export function signIn() {
-  return signInWithPopup(auth, provider);
-}
-
-export function signOutUser() {
-  return signOut(auth);
-}
+export function signIn() { return signInWithPopup(auth, provider); }
+export function signOutUser() { return signOut(auth); }
 
 const authBtn = document.getElementById("auth-btn");
 const syncStatus = document.getElementById("sync-status");
 const syncDetail = document.getElementById("sync-detail");
+const retryBtn = document.createElement("button");
+retryBtn.type = "button";
+retryBtn.className = "subtle";
+retryBtn.textContent = "Retry cloud sync";
+retryBtn.hidden = true;
+authBtn?.after(retryBtn);
 
 let unsubscribe = null;
 let ready = false;
 let saveTimer = null;
-let stuckTimer = null;
+let generation = 0;
+let failed = false;
+let writing = false;
+let pendingWrite = null;
 
 function setStatus(title, detail) {
   if (syncStatus) syncStatus.textContent = title;
   if (syncDetail) syncDetail.textContent = detail;
 }
 
-async function push(user) {
+function failureDetail(err) {
+  const code = String(err?.code || "");
+  if (!navigator.onLine) return "You are offline. Your log remains saved on this device.";
+  if (code.includes("permission-denied")) return "Firestore denied access. Check the project’s user-specific rules.";
+  if (code.includes("unauthenticated")) return "Your sign-in has expired. Sign out and sign in again.";
+  if (code.includes("timeout") || code.includes("unavailable")) return "Could not reach Firestore. Check your connection and retry.";
+  return code ? "Cloud sync failed (" + code + "). Your log remains on this device." : "Cloud sync failed. Your log remains on this device.";
+}
+
+function showFailure(err, current) {
+  if (current !== generation) return;
+  failed = true;
+  ready = false;
+  retryBtn.hidden = false;
+  setStatus("Sync error", failureDetail(err));
+  console.warn("Tracker cloud sync:", err?.code || "unknown");
+}
+
+function withTimeout(promise, ms) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject({ code: "timeout" }), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+async function push(user, current) {
+  if (current !== generation || auth.currentUser?.uid !== user.uid || !ready) return;
+  if (writing) { pendingWrite = { user, current }; return; }
+  writing = true;
+  const waiting = setTimeout(() => {
+    if (current === generation) setStatus("Waiting for connection", "Your changes are saved on this device.");
+  }, 20000);
   try {
+    setStatus("Syncing...", "Saving your workspace to the cloud");
     const data = JSON.stringify(window.workspace.export());
-    await setDoc(doc(db, "users", user.uid, "workspace", "state"), { data, updatedAt: Date.now() }, { merge: true });
-    setStatus("Synced", user.email || "Cloud active");
+    await setDoc(doc(db, "users", user.uid, "workspace", "state"),
+      { data, updatedAt: Date.now() }, { merge: true });
+    if (current === generation) {
+      failed = false;
+      retryBtn.hidden = true;
+      setStatus("Synced", user.email || "Cloud active");
+    }
   } catch (err) {
-    console.error(err);
-    setStatus("Sync error", err?.code || "Saved on this device");
+    showFailure(err, current);
+  } finally {
+    clearTimeout(waiting);
+    writing = false;
+    const next = pendingWrite;
+    pendingWrite = null;
+    if (next && next.current === generation && ready) void push(next.user, next.current);
   }
 }
 
@@ -61,45 +100,63 @@ window.onWorkspaceChange = () => {
   const user = auth.currentUser;
   if (!ready || !user) return;
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => push(user), 800);
+  const current = generation;
+  saveTimer = setTimeout(() => void push(user, current), 800);
 };
 
 authBtn?.addEventListener("click", async () => {
   try {
     await (auth.currentUser ? signOutUser() : signIn());
   } catch (err) {
-    setStatus("Sign-in failed", err?.message || "Try again");
+    const code = String(err?.code || "");
+    setStatus("Sign-in failed", code === "auth/popup-blocked"
+      ? "Allow the Google sign-in popup and try again."
+      : code === "auth/popup-closed-by-user" ? "The sign-in window was closed. Try again."
+      : "Google sign-in failed" + (code ? " (" + code + ")." : "."));
   }
 });
 
 async function watch(user) {
+  const current = ++generation;
   unsubscribe?.();
   unsubscribe = null;
   ready = false;
+  failed = false;
+  retryBtn.hidden = true;
   clearTimeout(saveTimer);
-  if (await window.workspace.switchAccount(user?.uid || null)) return;
-  clearTimeout(stuckTimer);
-  if (authBtn) authBtn.textContent = user ? "Sign out" : "Sign in with Google";
-  if (!user) return setStatus("Local workspace", "Saved on this device");
-
-  setStatus("Syncing...", "Checking cloud data");
-  stuckTimer = setTimeout(() => setStatus("Can't reach cloud", "Saved on this device. Check that Firestore is set up."), 12000);
-  // includeMetadataChanges: also hear when the server confirms an unchanged cached copy.
-  unsubscribe = onSnapshot(doc(db, "users", user.uid, "workspace", "state"), { includeMetadataChanges: true }, (snap) => {
-    // Wait for the server's copy before writing, so it is never overwritten blind.
-    if (snap.metadata.fromCache || snap.metadata.hasPendingWrites) return;
-    clearTimeout(stuckTimer);
-    const data = snap.data()?.data;
-    if (data) window.workspace.merge(JSON.parse(data));
-    if (!ready) { ready = true; push(user); }
+  try {
+    if (await window.workspace.switchAccount(user?.uid || null)) return;
+    if (current !== generation) return;
+    if (authBtn) authBtn.textContent = user ? "Sign out" : "Sign in with Google";
+    if (!user) { setStatus("Local workspace", "Saved on this device"); return; }
+    setStatus("Syncing...", "Checking cloud data");
+    const ref = doc(db, "users", user.uid, "workspace", "state");
+    // Require a server read before uploading anything. A cached snapshot alone
+    // cannot establish whether this account already has a cloud workspace.
+    const snap = await withTimeout(getDocFromServer(ref), 20000);
+    if (current !== generation || auth.currentUser?.uid !== user.uid) return;
+    const remote = snap.data()?.data;
+    if (remote) window.workspace.merge(JSON.parse(remote));
+    ready = true;
+    unsubscribe = onSnapshot(ref, { includeMetadataChanges: true }, update => {
+      if (current !== generation || update.metadata.fromCache || update.metadata.hasPendingWrites) return;
+      try {
+        const data = update.data()?.data;
+        if (data) window.workspace.merge(JSON.parse(data));
+        if (!writing) setStatus("Synced", user.email || "Cloud active");
+      } catch (err) { showFailure(err, current); }
+    }, err => showFailure(err, current));
+    if (!remote || JSON.stringify(window.workspace.export()) !== remote) await push(user, current);
     else setStatus("Synced", user.email || "Cloud active");
-  }, (err) => {
-    console.error(err);
-    clearTimeout(stuckTimer);
-    setStatus("Sync error", err?.code || "Watch failed");
-  });
+  } catch (err) {
+    showFailure(err, current);
+  }
 }
 
-const listen = () => onAuthStateChanged(auth, watch);
+retryBtn.addEventListener("click", () => { if (auth.currentUser) void watch(auth.currentUser); });
+window.addEventListener("online", () => { if (failed && auth.currentUser) void watch(auth.currentUser); });
+const listen = () => onAuthStateChanged(auth, user => void watch(user), err => {
+  setStatus("Sign-in failed", err?.code || "Try again");
+});
 if (window.workspaceReady) listen();
 else window.addEventListener("workspace-ready", listen, { once: true });
