@@ -411,8 +411,12 @@ function body() {
     } catch(e){notify(photoError(e));}
     finally{file.value='';file.disabled=false;pose.disabled=false;}
   };
-  if(state.photos.some(x=>!x.driveId))
-    el('p','Older photos remain on this device until you move them to Drive from the photo wall. Previous sheet syncs may still contain copies.',p,'muted');
+  if(state.photos.some(x=>!x.driveId) || legacyMigrationMessage) {
+    el('p','Older photos move automatically after Google Drive is connected. Previous sheet syncs may still contain copies.',p,'muted');
+    const status=el('p','',p,'inline-status');status.id='legacy-photo-status';status.setAttribute('role','status');
+    const retry=button('Retry automatic move',p,()=>migrateLegacyPhotos(true),'subtle section-gap');retry.id='legacy-photo-retry';
+    updateLegacyStatus();
+  }
 }
 let wallUnlocked=false, wallOpening=false, wallEpoch=0, wallObserver=null;
 const wallUrls=new Map(), wallLoads=new Map();
@@ -455,16 +459,55 @@ async function openPhotoWall() {
     closePhotoWall();wallUnlocked=true;page='Photos';notify('');render();window.scrollTo(0,0);
   } catch(e){notify(photoError(e));} finally{wallOpening=false;}
 }
-async function moveLegacyPhoto(photo) {
-  if(!wallUnlocked)return;
-  try {
-    if(!googleConnected()){notify('Lock the wall and reconnect Google Drive from Body.');return;}
-    const blob=await (await fetch(photo.src)).blob();
-    const uploaded=await window.progressVault.upload(accessToken,blob,photo.pose,photo.date);
-    state.photos=state.photos.filter(p=>p.id!==photo.id);state.photos.push(uploaded);
-    await persist();render();notify(uploaded.organizationPending?'Photo saved. Reopen the photo wall to finish organizing Drive files.':'Photo moved to Google Drive.');
-  } catch(e){notify(photoError(e));}
+let legacyMigrationBusy=false, legacyMigrationMessage='', legacyRetryTimer, legacyAttempts=0;
+function updateLegacyStatus() {
+  const status=$('legacy-photo-status'),retry=$('legacy-photo-retry');
+  if(status)status.textContent=legacyMigrationMessage;
+  if(retry){retry.hidden=!state.photos.some(p=>!p.driveId)||!googleConnected();retry.disabled=legacyMigrationBusy;}
 }
+async function migrateLegacyPhotos(manual=false) {
+  if(legacyMigrationBusy || !state || !googleConnected() || !state.photos.some(p=>!p.driveId))return;
+  if(manual)legacyAttempts=0;
+  clearTimeout(legacyRetryTimer);
+  legacyMigrationBusy=true;legacyMigrationMessage='Moving older photos to Google Drive…';updateLegacyStatus();
+  const run=async()=>{
+    const user=await photoUser(), key=storeKey, token=accessToken;
+    const pending=state.photos.filter(p=>!p.driveId);
+    let moved=0;
+    for(const photo of pending) {
+      if(storeKey!==key || !googleConnected() || accessToken!==token || (await photoUser()).uid!==user.uid)
+        throw new Error('Connection changed.');
+      if(!state.photos.some(p=>p.id===photo.id&&!p.driveId))continue;
+      if(!photo.id || !/^data:image\//i.test(photo.src||''))throw new Error('An older photo could not be read.');
+      let uploaded=await window.progressVault.findLegacy(token,String(photo.id));
+      if(!uploaded) {
+        const blob=await (await fetch(photo.src)).blob();
+        uploaded=await window.progressVault.upload(token,blob,photo.pose,photo.date,String(photo.id));
+      }
+      if(storeKey!==key || (await photoUser()).uid!==user.uid)throw new Error('Account changed.');
+      const index=state.photos.findIndex(p=>p.id===photo.id&&!p.driveId);
+      if(index>=0) {
+        const original=state.photos[index];state.photos[index]=uploaded;
+        try{await persist();}catch(e){state.photos[index]=original;throw e;}
+        moved++;legacyMigrationMessage='Moved '+moved+' older photo'+(moved===1?'':'s')+' to Google Drive.';updateLegacyStatus();
+      }
+    }
+    legacyAttempts=0;
+  };
+  try {
+    if(navigator.locks?.request) {
+      await navigator.locks.request('lifting-photo-migration:'+storeKey,{ifAvailable:true},async lock=>{
+        if(!lock)throw new Error('Another tab is moving photos.');
+        await run();
+      });
+    } else await run();
+  } catch(e) {
+    legacyMigrationMessage='Photo move paused. Local copies are kept until upload succeeds. '+(e.message||'Try again.');
+    if(++legacyAttempts<=3 && googleConnected() && navigator.onLine)
+      legacyRetryTimer=setTimeout(()=>void migrateLegacyPhotos(),60000);
+  } finally {legacyMigrationBusy=false;updateLegacyStatus();}
+}
+window.addEventListener('online',()=>void migrateLegacyPhotos());
 function photoWall() {
   if(!wallUnlocked){hero('PROGRESS','Photos','Open your photo wall from Body to verify your identity.');return;}
   wallObserver?.disconnect();wallObserver=null;
@@ -496,7 +539,7 @@ function photoWall() {
     img.alt=photo.pose+' photo from '+displayDate(photo.date);
     const placeholder=el('p','Loading photo…',box,'muted');
     el('p',photo.pose+' · '+displayDate(photo.date),box,'muted');
-    if(!photo.driveId)button('Move to Drive',box,()=>moveLegacyPhoto(photo),'subtle section-gap');
+    if(!photo.driveId)el('p','Waiting to move to Google Drive.',box,'muted');
     box.loadPhoto=()=>load(photo,img,placeholder);
     if(wallObserver)wallObserver.observe(box);else box.loadPhoto();
   }
@@ -652,7 +695,7 @@ function settings() {
     button('Pause cloud sync',cloud,()=>{state.cloud.enabled=false;persist();notify('Cloud sync paused on this device.');render();},'section-gap');
   } else button('Enable cloud sync',cloud,enableCloud,'primary section-gap');
   const backup=card(stack,'Backup and transfer');
-  el('p','Export a backup of your log. Progress photos are stored separately in Google Drive; move older local photos from the photo wall first.',backup,'muted');
+  el('p','Export a backup of your log. Progress photos are stored separately in Google Drive. Older local photos move automatically when Drive is connected.',backup,'muted');
   const actions=el('div',null,backup,'settings-actions');
   button('Export backup',actions,()=>download('lifting-log-'+localDate()+'.json',JSON.stringify(safePhotoBackup(),null,2),'application/json'));
   const imp=field(backup,'Import backup','file','');imp.accept='.json,application/json';
@@ -707,6 +750,7 @@ function connectGoogle() {
           }
           accessToken=response.access_token;tokenExpires=Date.now()+Number(response.expires_in||3600)*1000-60000;
           notify('Google connected.');render();resolve(true);
+          void migrateLegacyPhotos();
           if(state.cloud?.enabled)cloudSync();
         },
         error_callback:error=>{
