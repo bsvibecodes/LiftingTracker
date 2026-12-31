@@ -293,9 +293,78 @@ function chart(parent,points) {
   line.setAttribute('fill','none');line.setAttribute('stroke','#ffd66e');line.setAttribute('stroke-width','3');line.setAttribute('stroke-linejoin','round');svg.append(line);parent.append(svg);
   el('p',points[0].date+' – '+points.at(-1).date+' · '+lo+'–'+hi+' lb',parent,'muted');
 }
+// Calorie and macro plan, estimated from the person's own daily entries (pounds).
+const bmiOf=(lb,inches)=>703*lb/(inches*inches);
+function bodyTrend(body,today){
+  const rows=Object.entries(body).map(([d,v])=>({x:(Date.parse(d)-Date.parse(today))/86400000,w:v.weight,c:v.calories}))
+    .filter(r=>r.x<=0&&r.x>-21&&r.w>0&&r.c>0).sort((a,b)=>a.x-b.x);
+  if(rows.length<5||rows.at(-1).x-rows[0].x<6)return {count:rows.length};
+  const mean=k=>rows.reduce((t,r)=>t+r[k],0)/rows.length, mx=mean('x'), mw=mean('w');
+  const slope=rows.reduce((t,r)=>t+(r.x-mx)*(r.w-mw),0)/rows.reduce((t,r)=>t+(r.x-mx)**2,0);
+  const weight=mw+slope*(rows.at(-1).x-mx);
+  return {count:rows.length,weight,maintenance:Math.round((mean('c')-slope*3500)/10)*10};
+}
+function suggestPlan(t,p,today){
+  const left=Math.max(7,(Date.parse(p.end)-Date.parse(today))/86400000);
+  const wanted=(p.goal-t.weight)*7/left;
+  const rate=p.mode==='cut'?Math.max(-.01*t.weight,Math.min(0,wanted)):p.mode==='bulk'?Math.min(.005*t.weight,Math.max(0,wanted)):0;
+  const calories=Math.max(1500,Math.round((t.maintenance+rate*500)/10)*10);
+  return {calories,rate:(calories-t.maintenance)/500,slower:Math.abs(wanted)>Math.abs(rate)+.05&&p.mode!=='maintain'};
+}
+function macros(calories,weight,p){
+  const protein=Math.round(weight*p.protein), fat=Math.round(weight*.35);
+  return {protein,fat,carbs:Math.max(0,Math.round((calories-protein*4-fat*9)/4))};
+}
+const proteinRange=mode=>mode==='cut'?[.9,1]:[.7,1];
+function planProblem(p,weight){
+  const [low,high]=proteinRange(p.mode);
+  if(!(p.age>0&&p.height>0&&p.goal>0&&p.end))return 'Fill in every box.';
+  if(!(p.protein>=low&&p.protein<=high))return 'Protein for this goal is '+low+' to '+high+' g per lb.';
+  if(p.mode==='cut'&&p.age<18)return 'Cutting plans are only for adults. A doctor or dietitian can help.';
+  if(p.mode==='cut'&&(bmiOf(weight,p.height)<18.5||bmiOf(p.goal,p.height)<18.5))return 'That weight is in the underweight range, so no cutting plan is shown. Please talk to a doctor.';
+  if(p.mode==='cut'&&p.goal>=weight)return 'For a cut, the goal weight must be below your current weight.';
+  if(p.mode==='bulk'&&p.goal<=weight)return 'For a bulk, the goal weight must be above your current weight.';
+  return '';
+}
+function planCard(stack){
+  const c=card(stack,'Calorie and macro plan'), today=localDate(), t=bodyTrend(state.body,today);
+  if(!t.maintenance){el('p','Log morning weight and calories on at least 5 days spanning a week. Recent complete entries: '+t.count+'.',c,'muted');return;}
+  el('p','Estimated maintenance: '+t.maintenance+' calories at about '+t.weight.toFixed(1)+' lb. This is rough at first and updates as you log.',c);
+  const p=state.nutritionPlan;
+  const select=el('select',null,el('label','Goal',c));
+  for(const m of ['cut','maintain','bulk'])el('option',m[0].toUpperCase()+m.slice(1),select).value=m;
+  select.value=p?.mode||'maintain';
+  const goal=field(c,'Goal weight (lb)','number',p?.goal||''), end=field(c,'Target date','date',p?.end||'');
+  const age=field(c,'Age','number',p?.age||''), height=field(c,'Height (inches)','number',p?.height||'');
+  const protein=field(c,'Protein (g per lb)','number',p?.protein||(select.value==='cut'?1:.8));protein.step='0.05';
+  select.onchange=()=>{protein.value=select.value==='cut'?1:.8;};
+  const save=plan=>{state.nutritionPlan={...plan,at:Date.now()};persist();render();};
+  button(p?'Save new goal':'Make my plan',c,()=>{
+    const next={mode:select.value,goal:+goal.value,end:end.value,age:+age.value,height:+height.value,protein:+protein.value};
+    const problem=planProblem(next,t.weight)||(next.end<=today?'Pick a date in the future.':'');
+    if(problem){notify(problem);return;}
+    save({...next,calories:suggestPlan(t,next,today).calories,setOn:today});
+  },'primary section-gap');
+  if(p){
+    const reached=(p.mode==='cut'&&t.weight<=p.goal)||(p.mode==='bulk'&&t.weight>=p.goal);
+    const problem=reached?'You reached your goal weight. Set a new goal, such as Maintain.':planProblem(p,t.weight);
+    if(problem)el('p',problem,c,'notice-inline');
+    else{
+      const m=macros(p.calories,t.weight,p), s=suggestPlan(t,p,today);
+      el('h3','Daily: '+p.calories+' calories',c);
+      el('p','Protein '+m.protein+' g · Carbs '+m.carbs+' g · Fat '+m.fat+' g',c);
+      if(s.slower)el('p','Your date is faster than recommended, so the plan uses a safer pace. Expect it to take longer.',c,'muted');
+      if(Math.abs(s.calories-p.calories)>=50&&Date.parse(today)-Date.parse(p.setOn)>=7*86400000)
+        button('Update to '+s.calories+' calories',c,()=>save({...p,calories:s.calories,setOn:today}),'section-gap');
+    }
+  }
+  el('p','Estimates only, not medical advice. If you are pregnant, have a medical condition or have had an eating disorder, ask a doctor or dietitian instead.',c,'muted');
+}
+
 function progress() {
   hero('LIFTING TRENDS','Progress','Estimated one-rep maximums from your logged sets.');
   const stack=el('div',null,$('view'),'stack');
+  planCard(stack);
   const records=allRecords();
   for(const lift of LIFTS) {
     const by={};
@@ -1008,7 +1077,7 @@ window.workspace={
     location.reload();
     return true;
   },
-  export:()=>({sessions:state.sessions,body:state.body,program:state.program||null,programAt:state.programAt||0}),
+  export:()=>({sessions:state.sessions,body:state.body,nutritionPlan:state.nutritionPlan||null,program:state.program||null,programAt:state.programAt||0}),
   merge(remote){
     let changed=false;
     const take=(to,key,v)=>{if(v && (!to[key] || (v.at||0)>(to[key].at||0))){to[key]=v;changed=true;}};
@@ -1017,6 +1086,7 @@ window.workspace={
       for(const [k,x] of Object.entries(s.sets||{}))take(mine.sets,k,x);
     }
     for(const [d,v] of Object.entries(remote.body||{}))take(state.body,d,v);
+    if((remote.nutritionPlan?.at||0)>(state.nutritionPlan?.at||0)){state.nutritionPlan=remote.nutritionPlan;changed=true;}
     if((remote.programAt||0)>(state.programAt||0)){state.program=remote.program;state.programAt=remote.programAt;changed=true;}
     if(changed){captureCloudChanges();persistRaw(true);render();}
   }
