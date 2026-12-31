@@ -12,7 +12,50 @@ const button = (text, parent, action, cls) => {
   const b = el('button', text, parent, cls);
   b.type = 'button'; b.onclick = action; return b;
 };
+// Keep ISO dates for storage and sorting, and show dates consistently in the UI.
+const displayDate = value => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value ?? ''));
+  return m ? m[2]+'/'+m[3]+'/'+m[1] : String(value ?? '');
+};
+function parseDisplayDate(value) {
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(value.trim());
+  if (!m) return '';
+  const [,month,day,year] = m, d = new Date(0);
+  d.setUTCFullYear(+year,+month-1,+day);
+  if (d.getUTCFullYear()!==+year || d.getUTCMonth()!==+month-1 || d.getUTCDate()!==+day) return '';
+  return year+'-'+month+'-'+day;
+}
 const field = (parent, label, type, value) => {
+  if (type === 'date') {
+    const box = el('div', null, parent, 'date-field');
+    const l = el('label', label, box);
+    const input = el('input', null, l);
+    input.type = 'text'; input.placeholder = 'MM/DD/YYYY'; input.inputMode = 'numeric';
+    input.value = displayDate(value); input.autocomplete = 'off';
+    const picker = el('input', null, box);
+    picker.type = 'date'; picker.value = value ?? ''; picker.className = 'date-picker-native';
+    picker.tabIndex = -1; picker.setAttribute('aria-hidden','true');
+    input.oninput = () => {
+      input.setCustomValidity('');
+      picker.value = parseDisplayDate(input.value);
+    };
+    input.onchange = () => {
+      const iso = parseDisplayDate(input.value);
+      if (input.value && !iso) {
+        input.setCustomValidity('Enter a valid date as MM/DD/YYYY.');
+        input.reportValidity(); return;
+      }
+      picker.value = iso; input.value = displayDate(iso);
+      picker.dispatchEvent(new Event('change', {bubbles:true}));
+    };
+    picker.addEventListener('change', () => { input.value = displayDate(picker.value); input.setCustomValidity(''); });
+    const calendar = button('Calendar', box, () => {
+      if (picker.showPicker) { try { picker.showPicker(); return; } catch {} }
+      picker.focus(); picker.click();
+    }, 'date-calendar subtle');
+    calendar.setAttribute('aria-label','Open calendar for '+label);
+    return picker;
+  }
   const l = el('label', label, parent);
   const input = el('input', null, l);
   input.type = type; input.value = value ?? ''; return input;
@@ -208,7 +251,7 @@ function train() {
     });
     const updateMark=()=>{const done=keys.every(k=>s.sets[k]?.done);marker.textContent=done?'✓':String(index+1);marker.className='num'+(done?' done':'');};
     updateMark();
-    const last=previous(name);if(last)el('p','Last logged: '+last.w+' lb × '+last.r+' · '+last.date,c,'meta');
+    const last=previous(name);if(last)el('p','Last logged: '+last.w+' lb × '+last.r+' · '+displayDate(last.date),c,'meta');
   });
   const overview=card(support,'Session overview','session-panel');
   const done=plan.reduce((n,ex)=>n+ex.s.filter((_,i)=>s.sets[variantName(ex,s)+'|'+i]?.done).length,0),total=plan.reduce((n,e)=>n+e.s.length,0);
@@ -278,7 +321,11 @@ function body() {
     state.body[when].at=Date.now();
     persist();render();notify('Daily entry saved on this device.');
   },'primary section-gap');
-  button('Send entry to Nutrition sheet',c,()=>syncBody(),'section-gap');
+  const send = button('Send entry to Nutrition sheet',c,async()=>{
+    send.disabled=true; status.textContent='Sending to Nutrition sheet…';
+    try { await syncBody(status); } finally { send.disabled=false; }
+  },'section-gap');
+  const status=el('p','',c,'inline-status'); status.id='nutrition-send-status'; status.setAttribute('role','status');
   const food=card($('view'),'Add food','section-gap');
   el('p','Enter one meal or snack. It’s added to the totals for today.',food,'muted');
   const foodGrid=el('div',null,food,'field-grid'), meal={};
@@ -293,7 +340,7 @@ function body() {
     const next={...state.body[when]};
     for(const [k,i] of added)next[k]=Math.round(((next[k]||0)+Number(i.value))*10)/10;
     next.at=Date.now();state.body[when]=next;photoMeal=null;
-    persist();render();notify(when===localDate()?'Food added to today’s totals.':'Food added to totals for '+when+'.');
+    persist();render();notify(when===localDate()?'Food added to today’s totals.':'Food added to totals for '+displayDate(when)+'.');
   },'primary section-gap');
   planCard(el('div',null,$('view'),'section-gap'));
   const p=card($('view'),'Progress photos','section-gap');
@@ -313,8 +360,8 @@ function body() {
   };
   const photos=el('div',null,p,'photo-grid');
   for(const photo of [...state.photos].sort((a,b)=>b.date.localeCompare(a.date))) {
-    const box=el('div',null,photos),img=el('img',null,box);img.src=photo.src;img.alt=photo.pose+' photo from '+photo.date;
-    el('p',photo.pose+' · '+photo.date,box,'muted');
+    const box=el('div',null,photos),img=el('img',null,box);img.src=photo.src;img.alt=photo.pose+' photo from '+displayDate(photo.date);
+    el('p',photo.pose+' · '+displayDate(photo.date),box,'muted');
     button('Remove photo',box,()=>{if(confirm('Remove this photo from this device?')){state.photos=state.photos.filter(x=>x.id!==photo.id);persist();render();}});
   }
 }
@@ -325,7 +372,7 @@ function chart(parent,points) {
   const line=document.createElementNS(svg.namespaceURI,'polyline');
   line.setAttribute('points',points.map((p,i)=>(8+i*(w-16)/(points.length-1))+','+(h-8-(p.value-lo)/(hi-lo||1)*(h-16))).join(' '));
   line.setAttribute('fill','none');line.setAttribute('stroke','#ffd66e');line.setAttribute('stroke-width','3');line.setAttribute('stroke-linejoin','round');svg.append(line);parent.append(svg);
-  el('p',points[0].date+' – '+points.at(-1).date+' · '+lo+'–'+hi+' lb',parent,'muted');
+  el('p',displayDate(points[0].date)+' – '+displayDate(points.at(-1).date)+' · '+lo+'–'+hi+' lb',parent,'muted');
 }
 // Calorie and macro plan, estimated from the person's own daily entries (pounds).
 const bmiOf=(lb,inches)=>703*lb/(inches*inches);
@@ -425,7 +472,7 @@ function historyPage() {
   const tb=el('tbody',null,table);
   for(const x of allRecords().sort((a,b)=>b.date.localeCompare(a.date))) {
     const tr=el('tr',null,tb);
-    for(const v of [x.date,x.n,x.w+' lb',x.r,x.count,x.imported?'Claude import':x.synced?'Sheet':'Local'])el('td',v,tr);
+    for(const v of [displayDate(x.date),x.n,x.w+' lb',x.r,x.count,x.imported?'Claude import':x.synced?'Sheet':'Local'])el('td',v,tr);
   }
 }
 function download(name,content,type) {
@@ -578,11 +625,11 @@ async function locate(book,group){
 function formulaColumns({grid,header,cols}){
   return new Set(Object.values(cols).filter(i=>/^=.*(ARRAYFORMULA|\{)/i.test(String(grid[header]?.[i]??''))||grid.slice(header+1).some(r=>String(r?.[i]??'').startsWith('='))));
 }
-async function places(groups){
+async function places(groups, {createMissing=false}={}){
   let book=await openBook();const found=new Map(), missing=[];
   for(const g of groups){const p=await locate(book,g);if(p)found.set(g,p);else missing.push(g);}
   if(missing.length){
-    if(!confirm('Your sheet has no place for: '+missing.join(', ')+'. Add new tabs for these? Your existing tabs stay as they are.'))return null;
+    if(!createMissing && !confirm('Your sheet has no place for: '+missing.join(', ')+'. Add new tabs for these? Your existing tabs stay as they are.'))return null;
     for(const g of missing){
       const header=g==='Nutrition'?['Date','Weight','Calories','Protein','Carbs','Fat']:['Date','Exercise','Weight','Reps','Sets','Top Set',...(g==='Bench'?['Paused']:[]),'Notes'];
       if(g==='Accessories')header.splice(5,1);
@@ -645,18 +692,19 @@ const dayOf=v=>{
   if(typeof v==='number')return new Date(Date.UTC(1899,11,30)+v*86400000).toISOString().slice(0,10);
   const t=Date.parse(v);return /^\d{4}-\d{2}-\d{2}$/.test(v)?v:Number.isNaN(t)?'':localDate(new Date(t));
 };
-async function syncBody() {
-  if(!await ensureGoogle())return;
+async function syncBody(status) {
+  const report = message => { ($('nutrition-send-status') || status).textContent=message; };
+  if(!await ensureGoogle()){report('Connect Google Sheets to send your entry.');return;}
   const when=bodyDate||localDate(), entry=state.body[when];
-  if(!entry||!Object.keys(entry).length){notify('Save a daily entry first.');return;}
+  if(!entry||!Object.keys(entry).length){report('Save a daily entry first.');return;}
   try {
-    const where=await places(['Nutrition']);
-    if(!where){notify('Nothing was sent.');return;}
+    const where=await places(['Nutrition'], {createMissing:true});
+    if(!where){report('Nothing was sent.');return;}
     const p=where.found.get('Nutrition'), skip=formulaColumns(p);
     let row=p.grid.findIndex((r,i)=>i>p.header&&dayOf(r?.[p.cols.date]??'')===when);
     const isNew=row<0;
     if(isNew)row=lastUsedRow(p,['date','weight','calories','protein','carbs','fat'],skip)+1;
-    const data=[], changes=[];
+    const data=[];
     const kg=/kg/i.test(String(p.grid[p.header]?.[p.cols.weight]??''));
     for(const f of ['date','weight','calories','protein','carbs','fat']){
       const i=p.cols[f];let v=f==='date'?when:entry[f];
@@ -665,16 +713,13 @@ async function syncBody() {
       const old=p.grid[row]?.[i];
       if(!blank(old)){
         if(f==='date'||Number(old)===Number(v))continue;
-        changes.push(f+' '+old+' → '+v);
       }
       data.push({range:rangeName(p.tab,columnName(i)+(row+1)),values:[[v]]});
     }
-    if(!data.length){notify('Your sheet is already up to date for '+when+'.');return;}
-    const question=changes.length?'Replace these values on “'+p.tab+'” row '+(row+1)+'? '+changes.join(', '):'Send this entry to “'+p.tab+'” row '+(row+1)+'?';
-    if(!confirm(question))return;
+    if(!data.length){report('Your sheet is already up to date for '+displayDate(when)+'.');return;}
     await writeCells(where.book,data,new Map([[p.tab,row+1]]));
-    notify('Daily entry sent to “'+p.tab+'”.');
-  }catch(e){notify('Could not confirm the daily sync. Check your sheet. '+e.message);}
+    report('Daily entry sent to “'+p.tab+'”.');
+  }catch(e){report('Could not confirm the daily sync. Check your sheet. '+e.message);}
 }
 function cloudEntities() {
   const map=new Map(),key=(...parts)=>JSON.stringify(parts);
