@@ -600,7 +600,7 @@ function dailyMacroGoals() {
 }
 function planCard(stack){
   const c=card(stack,'Calorie and macro plan'), today=localDate(), t=bodyTrend(state.body,today);
-  if(!t.maintenance){el('p','Log morning weight and calories on at least 5 days spanning a week. Recent complete entries: '+t.count+'.',c,'muted');return;}
+  if(!t.maintenance){el('p','This section currently reads daily entries saved in the app. Linked Nutrition sheet rows are not imported automatically.',c,'muted');el('p','The existing planner needs at least 5 prior complete entries spanning a week within the last 21 days. Recent complete app entries: '+t.count+'.',c,'muted');return;}
   el('p','Estimated maintenance: '+t.maintenance+' calories at about '+t.weight.toFixed(1)+' lb. This is rough at first and updates as you log.',c);
   const p=state.nutritionPlan;
   const select=el('select',null,el('label','Goal',c));
