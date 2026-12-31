@@ -1,0 +1,123 @@
+// Progress photo access uses the device's platform authenticator.
+window.progressVault = (() => {
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  const bytes = x => new Uint8Array(x);
+  const b64 = x => {
+    const a=bytes(x); let s=''; for(const b of a)s+=String.fromCharCode(b);
+    return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+  };
+  const unb64 = s => Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+  const hash = x => crypto.subtle.digest('SHA-256',x);
+  const equal = (a,b) => a.length===b.length && a.every((v,i)=>v===b[i]);
+  const challenge = () => crypto.getRandomValues(new Uint8Array(32));
+  async function checkClient(response, type, nonce, authData) {
+    const client=JSON.parse(dec.decode(response.clientDataJSON));
+    if(client.type!==type || client.challenge!==b64(nonce) || client.origin!==location.origin || client.crossOrigin)
+      throw new Error('Device verification could not be validated.');
+    const data=bytes(authData), rp=bytes(await hash(enc.encode(location.hostname)));
+    if(data.length<37 || !equal(data.slice(0,32),rp) || (data[32]&5)!==5)
+      throw new Error('Device user verification is required.');
+  }
+  // WebAuthn returns an ASN.1 DER ECDSA signature. Web Crypto expects r || s.
+  function signatureRaw(sig) {
+    const a=bytes(sig); let p=0;
+    if(a[p++]!==48 || a[p++]!==a.length-2 || a[p++]!==2)throw new Error('Invalid signature.');
+    const n=a[p++], r=a.slice(p,p+n);p+=n;
+    if(a[p++]!==2)throw new Error('Invalid signature.');
+    const m=a[p++], s=a.slice(p,p+m);p+=m;
+    if(p!==a.length || !n || !m || n>33 || m>33)throw new Error('Invalid signature.');
+    const out=new Uint8Array(64);
+    for(const [v,offset] of [[r,0],[s,32]]) {
+      const t=v.length===33&&v[0]===0?v.slice(1):v;
+      if(t.length>32)throw new Error('Invalid signature.');
+      out.set(t,offset+32-t.length);
+    }
+    return out;
+  }
+  async function verify(user) {
+    if(!window.isSecureContext || !window.PublicKeyCredential || !navigator.credentials)
+      throw new Error('Device verification is unavailable in this browser. Use a supported secure browser.');
+    if(!user?.uid)throw new Error('Sign in to Lifting Tracker first.');
+    const slot='lifting-photo-passkey:'+user.uid;
+    let saved;
+    try { saved=JSON.parse(localStorage.getItem(slot)||'null'); } catch {}
+    if(!saved) {
+      const nonce=challenge(), id=bytes(await hash(enc.encode(user.uid)));
+      const credential=await navigator.credentials.create({publicKey:{
+        challenge:nonce, rp:{name:'Lifting Tracker',id:location.hostname},
+        user:{id,name:user.email||user.uid,displayName:user.displayName||user.email||'Tracker account'},
+        pubKeyCredParams:[{type:'public-key',alg:-7}],
+        authenticatorSelection:{authenticatorAttachment:'platform',residentKey:'preferred',userVerification:'required'},
+        attestation:'none',timeout:60000
+      }});
+      if(!credential?.response?.getPublicKey || !credential.response.getAuthenticatorData)
+        throw new Error('This browser cannot set up device verification.');
+      const response=credential.response, key=response.getPublicKey();
+      if(!key || response.getPublicKeyAlgorithm()!==-7)throw new Error('This device cannot use the required passkey type.');
+      await checkClient(response,'webauthn.create',nonce,response.getAuthenticatorData());
+      saved={id:b64(credential.rawId),key:b64(key)};
+      localStorage.setItem(slot,JSON.stringify(saved));
+    }
+    const nonce=challenge();
+    const assertion=await navigator.credentials.get({publicKey:{
+      challenge:nonce,rpId:location.hostname,
+      allowCredentials:[{type:'public-key',id:unb64(saved.id),transports:['internal']}],
+      userVerification:'required',timeout:60000
+    }});
+    if(!assertion || b64(assertion.rawId)!==saved.id)throw new Error('Device verification was cancelled.');
+    const r=assertion.response;
+    await checkClient(r,'webauthn.get',nonce,r.authenticatorData);
+    const signed=await hash(r.clientDataJSON), data=new Uint8Array(r.authenticatorData.byteLength+signed.byteLength);
+    data.set(bytes(r.authenticatorData));data.set(bytes(signed),r.authenticatorData.byteLength);
+    const key=await crypto.subtle.importKey('spki',unb64(saved.key),{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
+    if(!await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},key,signatureRaw(r.signature),data))
+      throw new Error('Device verification failed.');
+  }
+  async function request(token,url,options={}) {
+    const response=await fetch(url,{...options,headers:{...options.headers,Authorization:'Bearer '+token}});
+    if(!response.ok)throw new Error('Google Drive could not complete the request ('+response.status+').');
+    return response;
+  }
+  const api='https://www.googleapis.com/drive/v3/files';
+  async function list(token,q,fields) {
+    let files=[],pageToken='';
+    do {
+      const params=new URLSearchParams({q,fields:'nextPageToken,files('+fields+')',pageSize:'100'});
+      if(pageToken)params.set('pageToken',pageToken);
+      const result=await (await request(token,api+'?'+params)).json();
+      files.push(...(result.files||[]));pageToken=result.nextPageToken||'';
+    } while(pageToken);
+    return files;
+  }
+  async function folder(token,create=true) {
+    const found=await list(token,"trashed = false and mimeType = 'application/vnd.google-apps.folder' and name = 'Progress Photos'",'id,name,createdTime');
+    if(found.length)return found.sort((a,b)=>(a.createdTime||'').localeCompare(b.createdTime||''))[0].id;
+    if(!create)return null;
+    const result=await (await request(token,api+'?fields=id',{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'Progress Photos',mimeType:'application/vnd.google-apps.folder'})})).json();
+    return result.id;
+  }
+  async function upload(token,blob,pose,date) {
+    const parent=await folder(token), boundary='tracker_'+b64(challenge());
+    const [y,m,d]=date.split('-'), name=pose+'_'+m+'/'+d+'/'+y;
+    const metadata={name,mimeType:'image/jpeg',parents:[parent],appProperties:{liftingTrackerProgressPhoto:'1',pose,date}};
+    const body=new Blob(['--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n',
+      JSON.stringify(metadata),'\r\n--'+boundary+'\r\nContent-Type: image/jpeg\r\n\r\n',
+      blob,'\r\n--'+boundary+'--\r\n']);
+    const res=await request(token,'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name',
+      {method:'POST',headers:{'Content-Type':'multipart/related; boundary='+boundary},body});
+    const file=await res.json();
+    return {id:file.id,driveId:file.id,pose,date,name:file.name||name};
+  }
+  async function download(token,id) {
+    return (await request(token,api+'/'+encodeURIComponent(id)+'?alt=media')).blob();
+  }
+  async function inventory(token) {
+    const parent=await folder(token,false);
+    if(!parent)return [];
+    const files=await list(token,"trashed = false and '"+parent+"' in parents and appProperties has { key='liftingTrackerProgressPhoto' and value='1' }",'id,name,appProperties');
+    return files.filter(f=>['Front','Side','Back'].includes(f.appProperties?.pose)&&/^\d{4}-\d{2}-\d{2}$/.test(f.appProperties?.date||''))
+      .map(f=>({id:f.id,driveId:f.id,name:f.name,pose:f.appProperties.pose,date:f.appProperties.date}));
+  }
+  return {verify,upload,download,inventory};
+})();
