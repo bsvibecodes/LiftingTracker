@@ -383,8 +383,6 @@ function body() {
   },'primary section-gap');
   planCard(el('div',null,$('view'),'section-gap'));
   const p=card($('view'),'Progress photos','section-gap');
-  el('p','Your photo wall opens after device verification. New photos are saved to your Google Drive.',p,'muted');
-  el('p','Photos in Google Drive remain accessible to people who have access to that Drive folder.',p,'muted');
   if(!googleConnected()) {
     el('p','Connect Google Drive before opening or uploading photos.',p,'muted');
     button('Connect Google Drive',p,()=>connectGoogle(),'primary section-gap');
@@ -687,7 +685,7 @@ function settings() {
   button('Match my sheet layout',c,()=>openSheetMapping(c),'section-gap');
   if(state.settings.sheetMapping) el('p','Custom column mapping is saved on this device.',c,'muted');
   const cloud=card(stack,'Cross-device cloud sync');
-  el('p','Use an App Sync tab in your Google Sheet to share your log between devices. Progress photos are kept in Drive separately. Anyone with access to the sheet can read synced log entries.',cloud,'muted');
+  el('p','Use an App Sync tab in your Google Sheet to share your log between devices.',cloud,'muted');
   el('p','',cloud,'notice-inline').id='cloud-status';
   updateCloudStatus();
   if(state.cloud?.enabled) {
@@ -695,7 +693,7 @@ function settings() {
     button('Pause cloud sync',cloud,()=>{state.cloud.enabled=false;persist();notify('Cloud sync paused on this device.');render();},'section-gap');
   } else button('Enable cloud sync',cloud,enableCloud,'primary section-gap');
   const backup=card(stack,'Backup and transfer');
-  el('p','Export a backup of your log. Progress photos are stored separately in Google Drive. Older local photos move automatically when Drive is connected.',backup,'muted');
+  el('p','Export a backup of your log.',backup,'muted');
   const actions=el('div',null,backup,'settings-actions');
   button('Export backup',actions,()=>download('lifting-log-'+localDate()+'.json',JSON.stringify(safePhotoBackup(),null,2),'application/json'));
   const imp=field(backup,'Import backup','file','');imp.accept='.json,application/json';
