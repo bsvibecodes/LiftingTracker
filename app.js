@@ -280,7 +280,7 @@ function body() {
   },'primary section-gap');
   button('Send entry to Nutrition sheet',c,()=>syncBody(),'section-gap');
   const food=card($('view'),'Add food','section-gap');
-  el('p','Enter one meal or snack. It’s added to the totals for '+when+'.',food,'muted');
+  el('p','Enter one meal or snack. It’s added to the totals for today.',food,'muted');
   const foodGrid=el('div',null,food,'field-grid'), meal={};
   for(const [key,label] of [['calories','Calories'],['protein','Protein (g)'],['carbs','Carbs (g)'],['fat','Fat (g)']]) {
     const input=field(foodGrid,label,'number',photoMeal?Math.round(photoMeal[key]):'');input.min='0';input.step='any';meal[key]=input;
