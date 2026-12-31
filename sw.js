@@ -1,4 +1,4 @@
-const CACHE = 'lifting-tracker-v15';
+const CACHE = 'lifting-tracker-v16';
 const FILES = ['./','./index.html','./style.css','./data.js','./plan.js','./app.js','./photos.js','./sync.js','./ai.js','./firebase-config.js','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
 self.addEventListener('install', event => event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', event => event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key !== CACHE).map(key => caches.delete(key)))).then(() => self.clients.claim())));

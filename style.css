@@ -41,3 +41,4 @@
 .plan-weeks input{text-align:center}
 .macro-slider{-webkit-appearance:auto;appearance:auto;background:transparent;border:0;padding:0;margin-top:8px;min-height:36px;accent-color:var(--gold)}
 .field-grid.macro-rows{grid-template-columns:1fr}
+.photo-actions{gap:14px}

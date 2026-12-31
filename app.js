@@ -383,11 +383,13 @@ function body() {
   },'primary section-gap');
   planCard(el('div',null,$('view'),'section-gap'));
   const p=card($('view'),'Progress photos','section-gap');
+  const actions=el('div',null,null,'settings-actions photo-actions section-gap');
   if(!googleConnected()) {
     el('p','Connect Google Drive before opening or uploading photos.',p,'muted');
-    button('Connect Google Drive',p,()=>connectGoogle(),'primary section-gap');
+    button('Connect Google Drive',actions,()=>connectGoogle(),'primary');
   }
-  button('View progress photos',p,()=>openPhotoWall(),'primary section-gap');
+  button('View progress photos',actions,()=>openPhotoWall(),'primary');
+  p.append(actions);
   const pose=el('select',null,el('label','Photo view',p));
   for(const name of ['Front','Side','Back']){const o=el('option',name,pose);o.value=name;}
   const file=field(p,'Upload a progress photo','file','');file.accept='image/*';file.disabled=!googleConnected();
