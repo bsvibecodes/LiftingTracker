@@ -46,16 +46,17 @@ window.progressVault = (() => {
       const credential=await navigator.credentials.create({publicKey:{
         challenge:nonce, rp:{name:'Lifting Tracker',id:location.hostname},
         user:{id,name:user.email||user.uid,displayName:user.displayName||user.email||'Tracker account'},
-        pubKeyCredParams:[{type:'public-key',alg:-7}],
+        pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],
         authenticatorSelection:{authenticatorAttachment:'platform',residentKey:'preferred',userVerification:'required'},
         attestation:'none',timeout:60000
       }});
       if(!credential?.response?.getPublicKey || !credential.response.getAuthenticatorData)
         throw new Error('This browser cannot set up device verification.');
       const response=credential.response, key=response.getPublicKey();
-      if(!key || response.getPublicKeyAlgorithm()!==-7)throw new Error('This device cannot use the required passkey type.');
+      const alg=response.getPublicKeyAlgorithm();
+      if(!key || ![-7,-257].includes(alg))throw new Error('This device cannot use the required passkey type.');
       await checkClient(response,'webauthn.create',nonce,response.getAuthenticatorData());
-      saved={id:b64(credential.rawId),key:b64(key)};
+      saved={id:b64(credential.rawId),key:b64(key),alg};
       localStorage.setItem(slot,JSON.stringify(saved));
     }
     const nonce=challenge();
@@ -69,8 +70,12 @@ window.progressVault = (() => {
     await checkClient(r,'webauthn.get',nonce,r.authenticatorData);
     const signed=await hash(r.clientDataJSON), data=new Uint8Array(r.authenticatorData.byteLength+signed.byteLength);
     data.set(bytes(r.authenticatorData));data.set(bytes(signed),r.authenticatorData.byteLength);
-    const key=await crypto.subtle.importKey('spki',unb64(saved.key),{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
-    if(!await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},key,signatureRaw(r.signature),data))
+    const alg=saved.alg??-7;
+    if(![-7,-257].includes(alg))throw new Error('Unsupported passkey type.');
+    const keyAlgorithm=alg===-7?{name:'ECDSA',namedCurve:'P-256'}:{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'};
+    const verifyAlgorithm=alg===-7?{name:'ECDSA',hash:'SHA-256'}:{name:'RSASSA-PKCS1-v1_5'};
+    const key=await crypto.subtle.importKey('spki',unb64(saved.key),keyAlgorithm,false,['verify']);
+    if(!await crypto.subtle.verify(verifyAlgorithm,key,alg===-7?signatureRaw(r.signature):r.signature,data))
       throw new Error('Device verification failed.');
   }
   async function request(token,url,options={}) {
