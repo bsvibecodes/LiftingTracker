@@ -121,7 +121,7 @@ function estimate(w,r) {
 function nav() {
   $('navigation').replaceChildren();
   for (const name of pages) {
-    const b = button('', $('navigation'), () => {page=name;notify('');render();window.scrollTo(0,0);});
+    const b = button('', $('navigation'), () => {closePhotoWall();page=name;notify('');render();window.scrollTo(0,0);});
     el('span',icons[name],b,'nav-icon').setAttribute('aria-hidden','true');
     el('span',name,b);
     if (page===name) b.setAttribute('aria-current','page');
@@ -148,7 +148,7 @@ function render() {
   if(!state) return;
   applyProgram();
   nav(); $('view').replaceChildren();
-  ({Train:train,Body:body,Progress:progress,History:historyPage,Settings:settings}[page])();
+  ({Train:train,Body:body,Progress:progress,History:historyPage,Settings:settings,Photos:photoWall}[page])();
 }
 function variantName(ex,s) {
   if(ex.n===flat) return s.variants.bench==='paused' ? pb : flat;
@@ -344,27 +344,126 @@ function body() {
   },'primary section-gap');
   planCard(el('div',null,$('view'),'section-gap'));
   const p=card($('view'),'Progress photos','section-gap');
-  el('p','Optional photos stay in this device’s browser storage and are included in your backup.',p,'muted');
+  el('p','Your photo wall opens after device verification. New photos are saved to your Google Drive.',p,'muted');
+  el('p','Photos in Google Drive remain accessible to people who have access to that Drive folder.',p,'muted');
+  button('View progress photos',p,()=>openPhotoWall(),'primary section-gap');
   const pose=el('select',null,el('label','Photo view',p));
   for(const name of ['Front','Side','Back']){const o=el('option',name,pose);o.value=name;}
-  const file=field(p,'Choose a photo','file','');file.accept='image/*';
+  const file=field(p,'Upload a progress photo','file','');file.accept='image/*';
   file.onchange=async()=>{
     if(!file.files[0])return;
+    const selected=file.files[0], chosenPose=pose.value;
+    file.disabled=true;pose.disabled=true;
     try {
-      const bitmap=await createImageBitmap(file.files[0]), scale=Math.min(1,1600/Math.max(bitmap.width,bitmap.height));
+      await photoUser();
+      if(!await ensureGoogle())return;
+      notify('Uploading to Progress Photos…');
+      const bitmap=await createImageBitmap(selected);
+      const scale=Math.min(1,1600/Math.max(bitmap.width,bitmap.height));
       const canvas=document.createElement('canvas');canvas.width=Math.round(bitmap.width*scale);canvas.height=Math.round(bitmap.height*scale);
       canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height);bitmap.close();
-      state.photos.push({id:uid(),date:when,pose:pose.value,src:canvas.toDataURL('image/jpeg',.82)});
-      await persist();notify('Photo saved locally.');render();
-    } catch {notify('Could not save the photo. Check available device storage.');}
+      const blob=await new Promise((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error('Could not prepare photo.')),'image/jpeg',.82));
+      const photo=await window.progressVault.upload(accessToken,blob,chosenPose,when);
+      state.photos.push(photo);await persist();render();notify('Photo saved to Progress Photos in Google Drive.');
+    } catch(e){notify(photoError(e));}
+    finally{file.value='';file.disabled=false;pose.disabled=false;}
   };
-  const photos=el('div',null,p,'photo-grid');
-  for(const photo of [...state.photos].sort((a,b)=>b.date.localeCompare(a.date))) {
-    const box=el('div',null,photos),img=el('img',null,box);img.src=photo.src;img.alt=photo.pose+' photo from '+displayDate(photo.date);
+  if(state.photos.some(x=>!x.driveId))
+    el('p','Older photos remain on this device until you move them to Drive from the photo wall. Previous sheet syncs may still contain copies.',p,'muted');
+}
+let wallUnlocked=false, wallOpening=false, wallEpoch=0, wallObserver=null;
+const wallUrls=new Map(), wallLoads=new Map();
+async function photoUser() {
+  const {auth}=await import('./sync.js');
+  if(!auth.currentUser)throw new Error('Sign in to Lifting Tracker first.');
+  return auth.currentUser;
+}
+function photoError(e) {
+  if(e?.name==='NotAllowedError'||e?.name==='AbortError')return 'Device verification was cancelled or unavailable.';
+  return e?.message||'Could not open progress photos.';
+}
+function safePhotoBackup() {
+  const copy=structuredClone(state);
+  copy.photos=copy.photos.filter(p=>p.driveId);
+  if(copy.cloud?.pending)copy.cloud.pending=copy.cloud.pending.filter(e=>{try{return JSON.parse(e.key)[0]!=='photo';}catch{return false;}});
+  return copy;
+}
+function closePhotoWall() {
+  wallUnlocked=false;wallEpoch++;wallObserver?.disconnect();wallObserver=null;
+  for(const url of wallUrls.values())if(url.startsWith('blob:'))URL.revokeObjectURL(url);
+  wallUrls.clear();wallLoads.clear();
+}
+async function openPhotoWall() {
+  if(wallOpening)return;
+  wallOpening=true;
+  const originPage=page;
+  try {
+    const user=await photoUser();
+    await window.progressVault.verify(user);
+    if(!await ensureGoogle())return;
+    const photos=await window.progressVault.inventory(accessToken);
+    const current=await photoUser();
+    if(current.uid!==user.uid || page!==originPage || document.visibilityState!=='visible')return;
+    const ids=new Set(state.photos.filter(p=>p.driveId).map(p=>p.driveId));
+    for(const p of photos)if(!ids.has(p.driveId)){state.photos.push(p);ids.add(p.driveId);}
+    await persist();
+    if(page!==originPage || document.visibilityState!=='visible')return;
+    closePhotoWall();wallUnlocked=true;page='Photos';notify('');render();window.scrollTo(0,0);
+  } catch(e){notify(photoError(e));} finally{wallOpening=false;}
+}
+async function moveLegacyPhoto(photo) {
+  if(!wallUnlocked)return;
+  if(!confirm('Move this photo to your Google Drive Progress Photos folder?'))return;
+  try {
+    if(!await ensureGoogle())return;
+    const blob=await (await fetch(photo.src)).blob();
+    const uploaded=await window.progressVault.upload(accessToken,blob,photo.pose,photo.date);
+    state.photos=state.photos.filter(p=>p.id!==photo.id);state.photos.push(uploaded);
+    await persist();render();notify('Photo moved to Google Drive.');
+  } catch(e){notify(photoError(e));}
+}
+function photoWall() {
+  if(!wallUnlocked){hero('PROGRESS','Photos','Open your photo wall from Body to verify your identity.');return;}
+  wallObserver?.disconnect();wallObserver=null;
+  const epoch=wallEpoch;
+  hero('PRIVATE PROGRESS','Photo wall','This wall locks when you leave it.');
+  button('Lock and return to Body',$('view'),()=>{closePhotoWall();page='Body';notify('');render();window.scrollTo(0,0);},'subtle');
+  const photos=[...state.photos].sort((a,b)=>b.date.localeCompare(a.date));
+  if(!photos.length){el('p','No progress photos yet. Upload one from Body.', $('view'),'muted section-gap');return;}
+  const grid=el('div',null,$('view'),'photo-grid section-gap');
+  const load=(photo,img,placeholder)=>{
+    if(!wallUnlocked||epoch!==wallEpoch)return;
+    if(!photo.driveId){img.src=photo.src;img.hidden=false;placeholder.remove();return;}
+    if(!wallLoads.has(photo.id)) {
+      const promise=window.progressVault.download(accessToken,photo.driveId).then(blob=>{
+        const url=URL.createObjectURL(blob);
+        if(!wallUnlocked||epoch!==wallEpoch){URL.revokeObjectURL(url);return '';}
+        wallUrls.set(photo.id,url);return url;
+      });
+      wallLoads.set(photo.id,promise);
+    }
+    wallLoads.get(photo.id).then(url=>{if(url&&wallUnlocked&&epoch===wallEpoch){img.src=url;img.hidden=false;placeholder.remove();}})
+      .catch(()=>{placeholder.textContent='Photo unavailable. Lock and reopen the wall to retry.';});
+  };
+  if('IntersectionObserver' in window)wallObserver=new IntersectionObserver(entries=>{
+    for(const e of entries)if(e.isIntersecting){wallObserver?.unobserve(e.target);e.target.loadPhoto?.();}
+  },{rootMargin:'200px'});
+  for(const photo of photos){
+    const box=el('div',null,grid),img=el('img',null,box);img.hidden=true;
+    img.alt=photo.pose+' photo from '+displayDate(photo.date);
+    const placeholder=el('p','Loading photo…',box,'muted');
     el('p',photo.pose+' · '+displayDate(photo.date),box,'muted');
-    button('Remove photo',box,()=>{if(confirm('Remove this photo from this device?')){state.photos=state.photos.filter(x=>x.id!==photo.id);persist();render();}});
+    if(!photo.driveId)button('Move to Drive',box,()=>moveLegacyPhoto(photo),'subtle section-gap');
+    box.loadPhoto=()=>load(photo,img,placeholder);
+    if(wallObserver)wallObserver.observe(box);else box.loadPhoto();
   }
 }
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='hidden' && page==='Photos'){closePhotoWall();page='Body';render();}
+});
+window.addEventListener('pagehide',closePhotoWall);
+$('auth-btn')?.addEventListener('click',()=>{if(page==='Photos'){closePhotoWall();page='Body';render();}},{capture:true});
+
 function chart(parent,points) {
   if(points.length<2){el('p','Log at least two dates to see a chart.',parent,'muted');return;}
   const values=points.map(p=>p.value),lo=Math.min(...values),hi=Math.max(...values),w=600,h=120;
@@ -493,7 +592,7 @@ function settings() {
   button('Match my sheet layout',c,()=>openSheetMapping(c),'section-gap');
   if(state.settings.sheetMapping) el('p','Custom column mapping is saved on this device.',c,'muted');
   const cloud=card(stack,'Cross-device cloud sync');
-  el('p','Use an App Sync tab in your Google Sheet to share your log between devices. Anyone with access to the sheet can read the synced entries and photos.',cloud,'muted');
+  el('p','Use an App Sync tab in your Google Sheet to share your log between devices. Progress photos are kept in Drive separately. Anyone with access to the sheet can read synced log entries.',cloud,'muted');
   el('p','',cloud,'notice-inline').id='cloud-status';
   updateCloudStatus();
   if(state.cloud?.enabled) {
@@ -501,9 +600,9 @@ function settings() {
     button('Pause cloud sync',cloud,()=>{state.cloud.enabled=false;persist();notify('Cloud sync paused on this device.');render();},'section-gap');
   } else button('Enable cloud sync',cloud,enableCloud,'primary section-gap');
   const backup=card(stack,'Backup and transfer');
-  el('p','Export a backup to move your local log and photos between devices.',backup,'muted');
+  el('p','Export a backup of your log. Progress photos are stored separately in Google Drive; move older local photos from the photo wall first.',backup,'muted');
   const actions=el('div',null,backup,'settings-actions');
-  button('Export backup',actions,()=>download('lifting-log-'+localDate()+'.json',JSON.stringify(state,null,2),'application/json'));
+  button('Export backup',actions,()=>download('lifting-log-'+localDate()+'.json',JSON.stringify(safePhotoBackup(),null,2),'application/json'));
   const imp=field(backup,'Import backup','file','');imp.accept='.json,application/json';
   imp.onchange=async()=>{
     if(!imp.files[0])return;
@@ -732,7 +831,6 @@ function cloudEntities() {
     }
   }
   for(const [day,value] of Object.entries(state.body))map.set(key('body',day),value);
-  for(const photo of state.photos)map.set(key('photo',photo.id),photo);
   return map;
 }
 const sameValue=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -756,10 +854,8 @@ function applyCloudEvent(event) {
   if(kind==='history'){state.seedHistory=event.deleted?[]:v;return;}
   if(kind==='weights'){state.planWeights=event.deleted?{}:v;return;}
   if(kind==='body'){if(event.deleted)delete state.body[a];else state.body[a]=v;return;}
-  if(kind==='photo'){
-    state.photos=state.photos.filter(p=>p.id!==a);
-    if(!event.deleted)state.photos.push(v);return;
-  }
+  if(kind==='photo')return; // Photo contents never enter the shared sheet.
+
   if(kind==='variants'){
     if(event.deleted){if(state.sessions[a])state.sessions[a].variants={};return;}
     const s=state.sessions[a]||={date:v.date,day:v.day,sets:{},variants:{}};
@@ -828,6 +924,7 @@ async function ensureCloudTab() {
   }
 }
 async function appendCloudEvents(events) {
+  events=events.filter(e=>{try{return JSON.parse(e.key)[0]!=='photo';}catch{return false;}});
   const rows=[];
   for(const e of events) {
     const encoded=encodeEvent(e),chunks=encoded.match(/.{1,30000}/g)||[''];
@@ -840,7 +937,7 @@ async function appendCloudEvents(events) {
 }
 async function enableCloud() {
   if(!await ensureGoogle())return;
-  if(!confirm('Enable cloud sync to your connected Google Sheet? Workout history, daily entries and photos will be readable by anyone who can access that sheet. Existing cloud entries win on conflicts.'))return;
+  if(!confirm('Enable cloud sync to your connected Google Sheet? Workout history and daily entries will be readable by anyone who can access that sheet. Existing cloud entries win on conflicts.'))return;
   state.cloud={enabled:true,initialized:false,versions:{},pending:[]};
   cloudBaseline=snapshotEntities(cloudEntities());
   await persistRaw(false);
@@ -1164,7 +1261,7 @@ window.workspace={
     location.reload();
     return true;
   },
-  export:()=>({sessions:state.sessions,body:state.body,aiUse:state.aiUse||null,nutritionPlan:state.nutritionPlan||null,program:state.program||null,programAt:state.programAt||0}),
+  export:()=>({photos:state.photos.filter(p=>p.driveId).map(({id,driveId,pose,date,name})=>({id,driveId,pose,date,name})),sessions:state.sessions,body:state.body,aiUse:state.aiUse||null,nutritionPlan:state.nutritionPlan||null,program:state.program||null,programAt:state.programAt||0}),
   merge(remote){
     let changed=false;
     const take=(to,key,v)=>{if(v && (!to[key] || (v.at||0)>(to[key].at||0))){to[key]=v;changed=true;}};
@@ -1173,6 +1270,7 @@ window.workspace={
       for(const [k,x] of Object.entries(s.sets||{}))take(mine.sets,k,x);
     }
     for(const [d,v] of Object.entries(remote.body||{}))take(state.body,d,v);
+    for(const p of remote.photos||[])if(p.driveId&&!state.photos.some(x=>x.driveId===p.driveId)){state.photos.push({id:p.driveId,driveId:p.driveId,pose:p.pose,date:p.date,name:p.name});changed=true;}
     const use=remote.aiUse;
     if(use?.day===localDate()&&use.count>photosUsed()){state.aiUse=use;changed=true;}
     if((remote.nutritionPlan?.at||0)>(state.nutritionPlan?.at||0)){state.nutritionPlan=remote.nutritionPlan;changed=true;}
