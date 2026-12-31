@@ -90,7 +90,7 @@ function updateCloudStatus() {
   const side=$('workspace-status');
   if(side)side.textContent=state?.cloud?.enabled?'Cloud sync enabled':'Saved on this device';
   const label=$('cloud-status');
-  if(label)label.textContent=state.cloud?.enabled?'Cloud sync enabled. '+(cloudMessage||'Connect Google Sheets to resume syncing.'):'Cloud sync is off.';
+  if(label)label.textContent=state?.cloud?.enabled?'Cloud sync enabled. '+(cloudMessage||'Connect Google Sheets to resume syncing.'):'Cloud sync is off.';
 }
 function hero(kicker,title,desc) {
   const h=el('div',null,$('view'),'hero');
@@ -465,7 +465,7 @@ function settings() {
       const isObj = v => v && typeof v === 'object' && !Array.isArray(v);
       if(data.version!==1||!isObj(data.sessions)||!isObj(data.body)||!Array.isArray(data.photos)||!isObj(data.settings))throw new Error();
       if(!confirm('Replace this device’s current local log with the backup?'))return;
-      state=data;state.settings.clientId=state.settings.clientId||DEFAULT_CLIENT_ID;accessToken='';await persist();notify('Backup imported.');render();
+      const base=emptyState();state={...base,...data,settings:{...base.settings,...data.settings,clientId:data.settings.clientId||DEFAULT_CLIENT_ID}};accessToken='';await persist();notify('Backup imported.');render();
     }catch{notify('That backup could not be imported.');}
   };
   const csv=card(stack,'Spreadsheet export');
@@ -904,7 +904,7 @@ function loadPicker(){
 const signedIn=async()=>(accessToken && Date.now()<tokenExpires) || await connectGoogle();
 function useSheet(id,name){
   if(state.settings.sheetId!==id)state.cloud=null;
-  state.settings={sheetId:id,sheetName:name,clientId:DEFAULT_CLIENT_ID};
+  state.settings={...state.settings,sheetId:id,sheetName:name,clientId:state.settings.clientId||DEFAULT_CLIENT_ID};
   persist();render();
 }
 async function chooseSheet(){
@@ -1016,7 +1016,9 @@ async function openSheetMapping(parent) {
         }
         tabSelect.onchange=showColumns;showColumns();
       }
-      button('Save sheet mapping',content,async()=>{
+      const saveMapBtn=button('Save sheet mapping',content,async()=>{
+        saveMapBtn.disabled=true;
+        try{
         for(const group of mappingGroups) {
           const entry=draft.groups[group];
           if(!entry.tab)continue;
@@ -1027,6 +1029,7 @@ async function openSheetMapping(parent) {
         if(!Object.values(draft.groups).some(g=>g.tab)){notify('Choose at least one tab.');return;}
         state.settings.sheetMapping=structuredClone(draft);
         await persist();render();notify('Sheet mapping saved on this device.');
+        }finally{saveMapBtn.disabled=false;}
       },'primary section-gap');
     }catch(e){notify('Could not load sheet headers. '+e.message);}
     finally{load.disabled=false;}
@@ -1135,7 +1138,8 @@ window.workspace={
 async function start(){
   try{
     db=await openDB();
-    state={...emptyState(),...await readDB()};
+    const base=emptyState(), saved=(await readDB())||{};
+    state={...base,...saved,settings:{...base.settings,...(saved.settings||{})}};
     applyProgram();
     const todayCode=WEEK[(new Date().getDay()+6)%7];if(P[todayCode])day=todayCode;
     render();
@@ -1155,6 +1159,7 @@ function rollOver(){
 document.addEventListener('visibilitychange',rollOver);
 window.addEventListener('pageshow',rollOver);
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e;$('install').hidden=false;});
-$('install').onclick=async()=>{await installPrompt?.prompt();$('install').hidden=true;};
+const installBtn=$('install');
+if(installBtn)installBtn.onclick=async()=>{await installPrompt?.prompt();installBtn.hidden=true;};
 if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
 start();
