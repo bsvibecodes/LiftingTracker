@@ -89,25 +89,81 @@ window.progressVault = (() => {
     } while(pageToken);
     return files;
   }
+  const views=['front','back','side'];
+  const folderType='application/vnd.google-apps.folder';
+  const quote=s=>"'"+s.replace(/\\/g,'\\\\').replace(/'/g,"\\'")+"'";
+  async function makeFolder(token,name,parent) {
+    const metadata={name,mimeType:folderType,...(parent?{parents:[parent]}:{})};
+    return (await (await request(token,api+'?fields=id',{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(metadata)})).json()).id;
+  }
   async function folder(token,create=true) {
-    const found=await list(token,"trashed = false and mimeType = 'application/vnd.google-apps.folder' and name = 'Progress Photos'",'id,name,createdTime');
-    if(found.length)return found.sort((a,b)=>(a.createdTime||'').localeCompare(b.createdTime||''))[0].id;
-    if(!create)return null;
-    const result=await (await request(token,api+'?fields=id',{method:'POST',
-      headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'Progress Photos',mimeType:'application/vnd.google-apps.folder'})})).json();
-    return result.id;
+    const found=await list(token,"trashed = false and mimeType = '"+folderType+"' and name = 'Progress Photos'",'id,name,createdTime');
+    if(found.length)return found.sort((a,b)=>(a.createdTime||'').localeCompare(b.createdTime||'')||a.id.localeCompare(b.id))[0].id;
+    return create?makeFolder(token,'Progress Photos'):null;
+  }
+  async function subfolders(token,parent) {
+    const children=await list(token,'trashed = false and mimeType = '+quote(folderType)+' and '+quote(parent)+' in parents','id,name,createdTime');
+    const result={};
+    for(const view of views) {
+      const found=children.filter(f=>f.name===view).sort((a,b)=>(a.createdTime||'').localeCompare(b.createdTime||'')||a.id.localeCompare(b.id));
+      result[view]=found[0]?.id||await makeFolder(token,view,parent);
+    }
+    return result;
+  }
+  const validPhoto=f=>views.includes(String(f.appProperties?.pose||'').toLowerCase()) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(f.appProperties?.date||'');
+  function dateTitle(date) {
+    const [y,m,d]=date.split('-');return m+'/'+d+'/'+y;
+  }
+  async function organize(token,parent,folders) {
+    const fields='id,name,parents,createdTime,appProperties';
+    const all=[];
+    for(const id of [parent,...Object.values(folders)]) {
+      const files=await list(token,'trashed = false and '+quote(id)+" in parents and appProperties has { key='liftingTrackerProgressPhoto' and value='1' }",fields);
+      for(const f of files)if(validPhoto(f))all.push({...f,source:id});
+    }
+    const groups=new Map();
+    for(const f of all) {
+      const key=f.appProperties.pose.toLowerCase()+'|'+f.appProperties.date;
+      if(!groups.has(key))groups.set(key,[]);
+      groups.get(key).push(f);
+    }
+    for(const files of groups.values()) {
+      files.sort((a,b)=>(a.createdTime||'').localeCompare(b.createdTime||'')||a.id.localeCompare(b.id));
+      for(let i=0;i<files.length;i++) {
+        const f=files[i],view=f.appProperties.pose.toLowerCase(),target=folders[view];
+        const name=dateTitle(f.appProperties.date)+(files.length>1?'('+(i+1)+')':'');
+        if(f.name!==name || f.source!==target) {
+          const params=new URLSearchParams({fields:'id,name'});
+          if(f.source!==target){params.set('addParents',target);params.set('removeParents',f.source);}
+          await request(token,api+'/'+encodeURIComponent(f.id)+'?'+params,{method:'PATCH',
+            headers:{'Content-Type':'application/json'},body:JSON.stringify({name})});
+        }
+        f.name=name;
+      }
+    }
+    return all.map(f=>({id:f.id,driveId:f.id,name:f.name,pose:f.appProperties.pose,date:f.appProperties.date}));
   }
   async function upload(token,blob,pose,date) {
-    const parent=await folder(token), boundary='tracker_'+b64(challenge());
-    const [y,m,d]=date.split('-'), name=pose+'_'+m+'/'+d+'/'+y;
-    const metadata={name,mimeType:'image/jpeg',parents:[parent],appProperties:{liftingTrackerProgressPhoto:'1',pose,date}};
+    const view=String(pose).toLowerCase();
+    if(!views.includes(view)||!/^\d{4}-\d{2}-\d{2}$/.test(date))throw new Error('Invalid photo view or date.');
+    const parent=await folder(token),folders=await subfolders(token,parent),boundary='tracker_'+b64(challenge());
+    const name=dateTitle(date);
+    const metadata={name,mimeType:'image/jpeg',parents:[folders[view]],appProperties:{liftingTrackerProgressPhoto:'1',pose,date}};
     const body=new Blob(['--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n',
       JSON.stringify(metadata),'\r\n--'+boundary+'\r\nContent-Type: image/jpeg\r\n\r\n',
       blob,'\r\n--'+boundary+'--\r\n']);
     const res=await request(token,'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name',
       {method:'POST',headers:{'Content-Type':'multipart/related; boundary='+boundary},body});
     const file=await res.json();
-    return {id:file.id,driveId:file.id,pose,date,name:file.name||name};
+    try {
+      const photos=await organize(token,parent,folders);
+      return photos.find(p=>p.driveId===file.id)||{id:file.id,driveId:file.id,pose,date,name};
+    } catch {
+      // The upload succeeded. A later inventory refresh retries organization.
+      return {id:file.id,driveId:file.id,pose,date,name,organizationPending:true};
+    }
   }
   async function download(token,id) {
     return (await request(token,api+'/'+encodeURIComponent(id)+'?alt=media')).blob();
@@ -115,9 +171,7 @@ window.progressVault = (() => {
   async function inventory(token) {
     const parent=await folder(token,false);
     if(!parent)return [];
-    const files=await list(token,"trashed = false and '"+parent+"' in parents and appProperties has { key='liftingTrackerProgressPhoto' and value='1' }",'id,name,appProperties');
-    return files.filter(f=>['Front','Side','Back'].includes(f.appProperties?.pose)&&/^\d{4}-\d{2}-\d{2}$/.test(f.appProperties?.date||''))
-      .map(f=>({id:f.id,driveId:f.id,name:f.name,pose:f.appProperties.pose,date:f.appProperties.date}));
+    return organize(token,parent,await subfolders(token,parent));
   }
   return {verify,upload,download,inventory};
 })();
