@@ -80,8 +80,24 @@ window.progressVault = (() => {
   }
   async function request(token,url,options={}) {
     const response=await fetch(url,{...options,headers:{...options.headers,Authorization:'Bearer '+token}});
-    if(!response.ok)throw new Error('Google Drive could not complete the request ('+response.status+').');
-    return response;
+    if(response.ok)return response;
+    let error={};
+    try{error=(await response.json()).error||{};}catch{}
+    const reasons=[...(error.errors||[]),...(error.details||[])].map(x=>String(x.reason||'').toLowerCase());
+    const has=(...names)=>names.some(n=>reasons.includes(n.toLowerCase()));
+    if(response.status===401 || has('insufficientPermissions','ACCESS_TOKEN_SCOPE_INSUFFICIENT')) {
+      window.dispatchEvent(new Event('drive-authorization-expired'));
+      throw new Error('Reconnect Google Drive and grant the requested Drive permission.');
+    }
+    if(has('accessNotConfigured','SERVICE_DISABLED','serviceDisabled'))
+      throw new Error('Google Drive API is disabled for this project. Enable it in Google Cloud.');
+    if(has('insufficientFilePermissions','appNotAuthorizedToFile'))
+      throw new Error('Google Drive denied access to this file or folder. Check its permissions.');
+    if(has('rateLimitExceeded','userRateLimitExceeded','dailyLimitExceeded'))
+      throw new Error('Google Drive rate limit reached. Try again later.');
+    if(has('storageQuotaExceeded'))
+      throw new Error('Google Drive storage is full.');
+    throw new Error('Google Drive could not complete the request ('+response.status+'). '+(error.message||'Check Drive access and try again.'));
   }
   const api='https://www.googleapis.com/drive/v3/files';
   async function list(token,q,fields) {
