@@ -311,9 +311,17 @@ function body() {
   const d=field(c,'Date','date',when);d.onchange=()=>{if(d.value){bodyDate=d.value===localDate()?'':d.value;render();}};
   const data=state.body[when]||{};
   const grid=el('div',null,c,'field-grid');
-  const fields={};
+  const fields={}, goals=dailyMacroGoals();
   for(const [key,label] of [['weight','Weight (lb)'],['calories','Calories'],['protein','Protein (g)'],['carbs','Carbs (g)'],['fat','Fat (g)']]) {
     const input=field(grid,label,'number',data[key]??'');input.min='0';input.step='any';fields[key]=input;
+    if(goals && Number.isFinite(goals[key])) {
+      const labelElement=input.parentElement, wrap=el('span',null,labelElement,'goal-input');
+      wrap.append(input);
+      const target=el('span','/'+goals[key],wrap,'goal-suffix');
+      target.setAttribute('aria-hidden','true');
+      input.placeholder='0';
+      input.setAttribute('aria-label',label+', daily goal '+goals[key]);
+    }
   }
   button('Save daily entry',c,()=>{
     if(Object.values(fields).some(i=>i.value!=='' && (+i.value<0 || !Number.isFinite(+i.value)))){notify('Enter valid positive values.');return;}
@@ -504,6 +512,15 @@ function planProblem(p,weight){
   if(p.mode==='cut'&&p.goal>=weight)return 'For a cut, the goal weight must be below your current weight.';
   if(p.mode==='bulk'&&p.goal<=weight)return 'For a bulk, the goal weight must be above your current weight.';
   return '';
+}
+function dailyMacroGoals() {
+  const p=state.nutritionPlan, t=bodyTrend(state.body,localDate());
+  if(!p || !t.maintenance || !Number.isFinite(p.calories) || p.calories<=0)return null;
+  const reached=(p.mode==='cut'&&t.weight<=p.goal)||(p.mode==='bulk'&&t.weight>=p.goal);
+  if(reached || planProblem(p,t.weight))return null;
+  const m=macros(p.calories,t.weight,p);
+  if(!Object.values(m).every(Number.isFinite))return null;
+  return {calories:p.calories,...m};
 }
 function planCard(stack){
   const c=card(stack,'Calorie and macro plan'), today=localDate(), t=bodyTrend(state.body,today);
