@@ -557,80 +557,130 @@ function chart(parent,points) {
   line.setAttribute('fill','none');line.setAttribute('stroke','#ffd66e');line.setAttribute('stroke-width','3');line.setAttribute('stroke-linejoin','round');svg.append(line);parent.append(svg);
   el('p',displayDate(points[0].date)+' – '+displayDate(points.at(-1).date)+' · '+lo+'–'+hi+' lb',parent,'muted');
 }
-// Calorie and macro plan, estimated from the person's own daily entries (pounds).
+// Calorie and macro plan (pounds). The maths lives in plan.js.
 const bmiOf=(lb,inches)=>703*lb/(inches*inches);
-function bodyTrend(body,today){
-  const rows=Object.entries(body).map(([d,v])=>({x:(Date.parse(d)-Date.parse(today))/86400000,w:v.weight,c:v.calories}))
-    .filter(r=>r.x<0&&r.x>=-21&&r.w>0&&r.c>0).sort((a,b)=>a.x-b.x);
-  if(rows.length<5||rows.at(-1).x-rows[0].x<6)return {count:rows.length};
-  const mean=k=>rows.reduce((t,r)=>t+r[k],0)/rows.length, mx=mean('x'), mw=mean('w');
-  const slope=rows.reduce((t,r)=>t+(r.x-mx)*(r.w-mw),0)/rows.reduce((t,r)=>t+(r.x-mx)**2,0);
-  const weight=mw+slope*(rows.at(-1).x-mx);
-  return {count:rows.length,weight,maintenance:Math.round((mean('c')-slope*3500)/10)*10};
+let planDraft=null;
+function latestAppWeight(){
+  const today=localDate();
+  const d=Object.keys(state.body).filter(k=>k<=today&&state.body[k].weight>0).sort().at(-1);
+  return d?state.body[d].weight:'';
 }
-function suggestPlan(t,p,today){
-  const left=Math.max(7,(Date.parse(p.end)-Date.parse(today))/86400000);
-  const wanted=(p.goal-t.weight)*7/left;
-  const rate=p.mode==='cut'?Math.max(-.01*t.weight,Math.min(0,wanted)):p.mode==='bulk'?Math.min(.005*t.weight,Math.max(0,wanted)):0;
-  const calories=Math.max(1500,Math.round((t.maintenance+rate*500)/10)*10);
-  return {calories,rate:(calories-t.maintenance)/500,slower:Math.abs(wanted)>Math.abs(rate)+.05&&p.mode!=='maintain'};
-}
-function macros(calories,weight,p){
-  const protein=Math.round(weight*p.protein), fat=Math.round(weight*.35);
-  return {protein,fat,carbs:Math.max(0,Math.round((calories-protein*4-fat*9)/4))};
-}
-const proteinRange=mode=>mode==='cut'?[.9,1]:[.7,1];
-function planProblem(p,weight){
-  const [low,high]=proteinRange(p.mode);
-  if(!(p.height>0&&p.goal>0&&p.end))return 'Fill in every box.';
-  if(!(p.protein>=low&&p.protein<=high))return 'Protein for this goal is '+low+' to '+high+' g per lb.';
-  if(p.mode==='cut'&&(bmiOf(weight,p.height)<18.5||bmiOf(p.goal,p.height)<18.5))return 'That weight is very low for your height, so no cutting plan is shown.';
-  if(p.mode==='cut'&&p.goal>=weight)return 'For a cut, the goal weight must be below your current weight.';
-  if(p.mode==='bulk'&&p.goal<=weight)return 'For a bulk, the goal weight must be above your current weight.';
-  return '';
-}
-function dailyMacroGoals() {
-  const p=state.nutritionPlan, t=bodyTrend(state.body,localDate());
-  if(!p || !t.maintenance || !Number.isFinite(p.calories) || p.calories<=0)return null;
-  const reached=(p.mode==='cut'&&t.weight<=p.goal)||(p.mode==='bulk'&&t.weight>=p.goal);
-  if(reached || planProblem(p,t.weight))return null;
-  const m=macros(p.calories,t.weight,p);
-  if(!Object.values(m).every(Number.isFinite))return null;
-  return {calories:p.calories,...m};
-}
-function planCard(stack){
-  const c=card(stack,'Calorie and macro plan'), today=localDate(), t=bodyTrend(state.body,today);
-  if(!t.maintenance){el('p','This section currently reads daily entries saved in the app. Linked Nutrition sheet rows are not imported automatically.',c,'muted');el('p','The existing planner needs at least 5 prior complete entries spanning a week within the last 21 days. Recent complete app entries: '+t.count+'.',c,'muted');return;}
-  el('p','Estimated maintenance: '+t.maintenance+' calories at about '+t.weight.toFixed(1)+' lb. This is rough at first and updates as you log.',c);
+function newDraft(){
   const p=state.nutritionPlan;
-  const select=el('select',null,el('label','Goal',c));
-  for(const m of ['cut','maintain','bulk'])el('option',m[0].toUpperCase()+m.slice(1),select).value=m;
-  select.value=p?.mode||'maintain';
-  const goal=field(c,'Goal weight (lb)','number',p?.goal||''), end=field(c,'Target date','date',p?.end||'');
-  const height=field(c,'Height (inches)','number',p?.height||'');
-  const protein=field(c,'Protein (g per lb)','number',p?.protein||(select.value==='cut'?1:.8));protein.step='0.05';
-  select.onchange=()=>{protein.value=select.value==='cut'?1:.8;};
-  const save=plan=>{state.nutritionPlan={...plan,at:Date.now()};persist();render();};
-  button(p?'Save new goal':'Make my plan',c,()=>{
-    const next={mode:select.value,goal:+goal.value,end:end.value,height:+height.value,protein:+protein.value};
-    const problem=planProblem(next,t.weight)||(next.end<=today?'Pick a date in the future.':'');
-    if(problem){notify(problem);return;}
-    save({...next,calories:suggestPlan(t,next,today).calories,setOn:today});
-  },'primary section-gap');
-  if(p){
-    const reached=(p.mode==='cut'&&t.weight<=p.goal)||(p.mode==='bulk'&&t.weight>=p.goal);
-    const problem=reached?'You reached your goal weight. Set a new goal, such as Maintain.':planProblem(p,t.weight);
-    if(problem)el('p',problem,c,'notice-inline');
+  if(p?.v===2)return structuredClone(p);
+  return {v:2,mode:'maintain',weight:latestAppWeight(),height:p?.height||'',age:'',sex:'',activity:'',goal:{cut:'',bulk:''},weeks:{cut:12,bulk:16},custom:{}};
+}
+// Everything shown is worked out from the draft, so calories can never be typed in.
+function planResult(d){
+  const user={weight:+d.weight,heightIn:+d.height,age:+d.age,sex:d.sex,activity:d.activity};
+  if(!(user.weight>0&&user.heightIn>0&&user.age>0&&user.sex&&user.activity))return {error:'Fill in your details to see your calories.'};
+  if(user.age<18)return {error:'This planner is for adults 18 and over.'};
+  const mode=d.mode, target=mode==='maintain'?0:+d.goal[mode];
+  if(mode!=='maintain'&&!(target>0))return {error:'Enter a goal weight for your '+mode+'.'};
+  if(mode==='cut'&&(bmiOf(user.weight,user.heightIn)<18.5||bmiOf(target,user.heightIn)<18.5))return {error:'That weight is very low for your height, so no cutting plan is shown.'};
+  const r=Planner.calories(mode,user,target,d.weeks[mode]);
+  if(r.error)return r;
+  let m=Planner.starterMacros(mode,user,r.calories);
+  const c=d.custom[mode];
+  if(c){
+    // A changed calorie goal keeps the chosen protein and rebuilds carbs and fat.
+    if(c.calories===r.calories)m={protein:c.protein,carbs:c.carbs,fat:c.fat};
     else{
-      const m=macros(p.calories,t.weight,p), s=suggestPlan(t,p,today);
-      el('h3','Daily: '+p.calories+' calories',c);
-      el('p','Protein '+m.protein+' g · Carbs '+m.carbs+' g · Fat '+m.fat+' g',c);
-      if(s.slower)el('p','Your date is faster than recommended, so the plan uses a safer pace. Expect it to take longer.',c,'muted');
-      if(Math.abs(s.calories-p.calories)>=50&&Date.parse(today)-Date.parse(p.setOn)>=7*86400000)
-        button('Update to '+s.calories+' calories',c,()=>save({...p,calories:s.calories,setOn:today}),'section-gap');
+      const k=Planner.editMacro(m,'protein',c.protein,r.calories,user.weight);
+      m=Planner.editMacro(k,'fat',m.fat,r.calories,user.weight);
     }
   }
-  el('p','Estimates only, not medical advice. Don’t use this planner if you are pregnant, have a medical condition or have had an eating disorder.',c,'muted');
+  return {...r,user,macros:m};
+}
+function dailyMacroGoals() {
+  const p=state.nutritionPlan;
+  if(p?.v!==2)return null;
+  const r=planResult(p);
+  return r.error?null:{calories:r.calories,...r.macros};
+}
+function planCard(stack){
+  const c=card(stack,'Calorie and macro plan');
+  const box=el('div',null,c);
+  planDraft ||= newDraft();
+  const draw=()=>{
+    const d=planDraft;
+    box.replaceChildren();
+    const grid=el('div',null,box,'field-grid');
+    const bind=(input,key)=>{input.onchange=()=>{d[key]=input.value;draw();};};
+    const weight=field(grid,'Current weight (lb)','number',d.weight);weight.step='0.1';bind(weight,'weight');
+    bind(field(grid,'Height (inches)','number',d.height),'height');
+    bind(field(grid,'Age','number',d.age),'age');
+    const choose=(label,key,options)=>{
+      const s=el('select',null,el('label',label,grid));
+      for(const [v,t] of [['','Choose…'],...options])el('option',t,s).value=v;
+      s.value=d[key];bind(s,key);
+    };
+    choose('Sex','sex',[['male','Male'],['female','Female']]);
+    choose('Activity level','activity',Object.entries(Planner.ACTIVITY).map(([k,a])=>[k,a.label]));
+    button('Use latest weight from my sheet',box,()=>sheetWeight(draw),'section-gap');
+
+    const modes=el('div',null,box,'plan-modes section-gap');
+    const r=planResult(d);
+    for(const mode of ['cut','maintain','bulk']){
+      const on=d.mode===mode, tile=el('div',null,modes,'plan-mode'+(on?' on':''));
+      const pick=button(mode[0].toUpperCase()+mode.slice(1),tile,()=>{d.mode=mode;draw();},on?'selected':'');
+      pick.setAttribute('aria-pressed',on);
+      if(mode==='maintain'){el('p','Hold your weight.',tile,'muted');continue;}
+      const goal=field(tile,'Goal weight (lb)','number',d.goal[mode]);goal.step='0.1';
+      goal.onchange=()=>{d.goal[mode]=goal.value;d.mode=mode;draw();};
+      // Weeks can never go below the fastest safe pace.
+      const user={weight:+d.weight,heightIn:+d.height,age:+d.age,sex:d.sex,activity:d.activity};
+      const ready=user.weight>0&&user.heightIn>0&&user.age>=18&&user.sex&&user.activity&&+d.goal[mode]>0;
+      const lim=ready?Planner.weekLimits(mode,user,+d.goal[mode]):null;
+      const min=lim?.min||1, max=Math.max(104,min);
+      d.weeks[mode]=Math.min(max,Math.max(min,Math.round(d.weeks[mode])||min));
+      el('label','Weeks to '+mode,tile);
+      const step=el('div',null,tile,'plan-weeks');
+      const set=v=>{d.weeks[mode]=Math.min(max,Math.max(min,Math.round(v)||min));d.mode=mode;draw();};
+      const less=button('−',step,()=>set(d.weeks[mode]-1));less.disabled=d.weeks[mode]<=min;less.setAttribute('aria-label','One week less to '+mode);
+      const n=el('input',null,step);n.type='number';n.value=d.weeks[mode];n.min=min;n.max=max;n.setAttribute('aria-label','Weeks to '+mode);
+      n.onchange=()=>set(+n.value);
+      const more=button('+',step,()=>set(d.weeks[mode]+1));more.disabled=d.weeks[mode]>=max;more.setAttribute('aria-label','One week more to '+mode);
+      if(lim?.min)el('p','Shortest allowed: '+lim.min+(lim.min===1?' week':' weeks'),tile,'muted');
+    }
+
+    if(r.error)el('p',r.error,box,'muted section-gap');
+    else{
+      const m=r.macros, w=r.user.weight;
+      el('h3','Daily: '+r.calories+' calories',box).classList.add('section-gap');
+      let pace='Estimated maintenance: '+Planner.tdee(r.user)+' calories.';
+      if(d.mode!=='maintain')pace+=' Pace: '+(Math.abs(w-d.goal[d.mode])/r.weeks).toFixed(1)+' lb per week.';
+      el('p',pace,box,'muted');
+      const row=el('div',null,box,'field-grid');
+      for(const [key,label] of [['protein','Protein (g)'],['carbs','Carbs (g)'],['fat','Fat (g)']]){
+        const input=field(row,label,'number',m[key]);input.min='0';input.step='1';
+        input.onchange=()=>{d.custom[d.mode]={...Planner.editMacro(m,key,input.value,r.calories,w),calories:r.calories};draw();};
+      }
+      el('p','Macros add up to '+(m.protein*4+m.carbs*4+m.fat*9)+' of '+r.calories+' calories. Suggested protein: '+Math.round(w*(d.mode==='cut'?.9:.7))+'–'+Math.round(w)+' g.',box,'muted');
+      if(d.custom[d.mode])button('Reset to recommended macros',box,()=>{delete d.custom[d.mode];draw();},'section-gap');
+      button('Set as my daily goals',box,()=>{
+        state.nutritionPlan={...structuredClone(d),at:Date.now()};persist();render();notify('Daily goals saved.');
+      },'primary wide section-gap');
+    }
+    el('p','Estimates only, not medical advice. Don’t use this planner if you are pregnant, have a medical condition or have had an eating disorder.',box,'muted section-gap');
+  };
+  draw();
+}
+// Newest weigh-in by date in the linked Nutrition tab (rows may be out of order).
+async function sheetWeight(draw){
+  if(!state.settings.sheetId){notify('Link a Google Sheet in Settings first.');return;}
+  if(!await ensureGoogle()){notify('Connect Google Sheets first.');return;}
+  try{
+    const p=await locate(await openBook(),'Nutrition');
+    if(!p||p.cols.weight===undefined||p.cols.date===undefined){notify('No date and weight columns found on a Nutrition tab.');return;}
+    const today=localDate();
+    const last=p.grid.slice(p.header+1).map(r=>({date:dayOf(r?.[p.cols.date]??''),weight:Number(r?.[p.cols.weight])}))
+      .filter(x=>x.date&&x.date<=today&&x.weight>0).sort((a,b)=>a.date.localeCompare(b.date)).at(-1);
+    if(!last){notify('No weigh-ins found in your sheet.');return;}
+    const kg=/kg/i.test(String(p.grid[p.header]?.[p.cols.weight]??''));
+    planDraft.weight=kg?Math.round(last.weight*22.0462)/10:last.weight;
+    draw();notify('Using your '+displayDate(last.date)+' weigh-in.');
+  }catch(e){notify('Could not read your sheet. '+e.message);}
 }
 
 function progress() {
@@ -1384,7 +1434,7 @@ window.workspace={
     for(const p of remote.photos||[])if(p.driveId&&!state.photos.some(x=>x.driveId===p.driveId)){state.photos.push({id:p.driveId,driveId:p.driveId,pose:p.pose,date:p.date,name:p.name});changed=true;}
     const use=remote.aiUse;
     if(use?.day===localDate()&&use.count>photosUsed()){state.aiUse=use;changed=true;}
-    if((remote.nutritionPlan?.at||0)>(state.nutritionPlan?.at||0)){state.nutritionPlan=remote.nutritionPlan;changed=true;}
+    if((remote.nutritionPlan?.at||0)>(state.nutritionPlan?.at||0)){state.nutritionPlan=remote.nutritionPlan;planDraft=null;changed=true;}
     if((remote.programAt||0)>(state.programAt||0)){state.program=remote.program;state.programAt=remote.programAt;changed=true;}
     if(changed){captureCloudChanges();persistRaw(true);render();}
   }
