@@ -364,7 +364,7 @@ function body() {
       canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height);bitmap.close();
       const blob=await new Promise((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error('Could not prepare photo.')),'image/jpeg',.82));
       const photo=await window.progressVault.upload(accessToken,blob,chosenPose,when);
-      state.photos.push(photo);await persist();render();notify('Photo saved to Progress Photos in Google Drive.');
+      state.photos.push(photo);await persist();render();notify(photo.organizationPending?'Photo saved. Open the photo wall to finish organizing Drive files.':'Photo saved to Progress Photos in Google Drive.');
     } catch(e){notify(photoError(e));}
     finally{file.value='';file.disabled=false;pose.disabled=false;}
   };
@@ -419,7 +419,7 @@ async function moveLegacyPhoto(photo) {
     const blob=await (await fetch(photo.src)).blob();
     const uploaded=await window.progressVault.upload(accessToken,blob,photo.pose,photo.date);
     state.photos=state.photos.filter(p=>p.id!==photo.id);state.photos.push(uploaded);
-    await persist();render();notify('Photo moved to Google Drive.');
+    await persist();render();notify(uploaded.organizationPending?'Photo saved. Reopen the photo wall to finish organizing Drive files.':'Photo moved to Google Drive.');
   } catch(e){notify(photoError(e));}
 }
 function photoWall() {
