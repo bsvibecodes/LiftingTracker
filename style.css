@@ -20,3 +20,10 @@
 .date-calendar{min-height:42px;padding:8px 12px}
 .inline-status{font-size:.9rem;color:var(--green);margin-top:8px}
 .inline-status:empty{display:none}
+
+/* Daily values and their saved goals share one field. */
+.goal-input{display:flex;align-items:center;gap:2px;margin-top:5px;background:var(--cream);border-radius:9px;color:var(--dark);border:1px solid transparent;min-width:0}
+.field-grid .goal-input input{margin:0;min-width:0;flex:1;width:0;border:0;background:transparent;outline:none;box-shadow:none;appearance:textfield;-moz-appearance:textfield;padding-right:0}
+.goal-input input::-webkit-inner-spin-button,.goal-input input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+.goal-input:focus-within{outline:3px solid var(--gold);outline-offset:3px}
+.goal-suffix{padding-right:12px;font-weight:650;font-size:1rem;color:#526079;white-space:nowrap}
