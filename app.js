@@ -461,7 +461,7 @@ function photoWall() {
 document.addEventListener('visibilitychange',()=>{
   if(document.visibilityState==='hidden' && page==='Photos'){closePhotoWall();page='Body';render();}
 });
-window.addEventListener('pagehide',closePhotoWall);
+window.addEventListener('pagehide',()=>{closePhotoWall();if(page==='Photos'){page='Body';render();}});
 $('auth-btn')?.addEventListener('click',()=>{if(page==='Photos'){closePhotoWall();page='Body';render();}},{capture:true});
 
 function chart(parent,points) {
