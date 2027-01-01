@@ -150,3 +150,13 @@
 .quiz-exercises{white-space:pre-line;line-height:1.7}
 .split-quiz summary{cursor:pointer}
 @media(max-width:360px){.meal-scanner{grid-template-columns:1fr}}
+
+.split-quiz .quiz-day button{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:7px}
+.quiz-day button::after{content:'+';color:var(--gold);font-size:1.15rem}
+.quiz-day button[aria-expanded=true]::after{content:'−'}
+.quiz-day .quiz-exercises{padding:0 12px 5px;font-size:.9rem}
+.quiz-nutrition{background:var(--side);border-radius:12px;padding:14px;margin-top:14px}
+.quiz-nutrition strong{color:var(--gold)}
+.quiz-nutrition small{display:block;color:var(--mut);margin-top:6px}
+.split-quiz .quiz-nutrition p{margin-top:5px;font-size:.9rem}
+.split-quiz p:empty{display:none}
