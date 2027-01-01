@@ -525,7 +525,7 @@ function foodSearch(parent,save){
       const option=el('div',null,list,'food-option');
       option.id='food-choice-'+i;option.setAttribute('role','option');
       el('strong',row.name,option);
-      el('small',servingText(row)+' · '+row.source,option);
+      el('small',servingText(row),option);
       option.onmousedown=e=>e.preventDefault();
       option.onclick=()=>choose(row);
     });
