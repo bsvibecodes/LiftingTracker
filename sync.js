@@ -117,6 +117,9 @@ authBtn?.addEventListener("click", async () => {
 });
 
 async function watch(user) {
+  const google = user?.providerData?.find(p => p.providerId === 'google.com');
+  window.trainingFirstName = (google?.displayName || user?.displayName || '').trim().split(/\s+/)[0];
+  window.dispatchEvent(new Event('training-profile'));
   const current = ++generation;
   unsubscribe?.();
   unsubscribe = null;
