@@ -632,33 +632,151 @@ function foodSearch(parent,save){
   };
 }
 
-function cameraButton(parent, label, onPick) {
-  const input = el('input',null,parent);
-  input.type = 'file'; input.accept = 'image/*'; input.hidden = true;
-  input.style.display = 'none'; input.setAttribute('capture','environment');
-  input.onchange = () => {
-    const photo = input.files[0];
-    input.value = '';
-    if (photo) onPick(photo);
-  };
-  return button(label,parent,() => input.click(),'section-gap');
-}
-
-let bodyDate='', photoMeal=null;
+let bodyDate='',scan=null,scanBusy=false;
 const PHOTO_CAP=20;
 const photosUsed=()=>state.aiUse?.day===localDate()?state.aiUse.count:0;
-async function estimatePhoto(file,grams){
-  const problem=window.photoEstimate?window.photoEstimate.ready():'Photo estimates could not load. Check your connection.';
-  if(problem){notify(problem);return;}
-  if(photosUsed()>=PHOTO_CAP){notify('You’ve used all '+PHOTO_CAP+' photos for today. You can still add food by hand.');return;}  
-  notify('Estimating…');
+const scanKey=()=>'meal-scan:'+storeKey;
+function rememberScan(){
   try{
-    const found=await window.photoEstimate.run(file,grams);
-    if(!found.food){notify('No food was found in that photo.');return;}
+    if(scan)sessionStorage.setItem(scanKey(),JSON.stringify(scan));
+    else sessionStorage.removeItem(scanKey());
+  }catch{
+    try{sessionStorage.removeItem(scanKey());}catch{}
+  }
+}
+function clearScan(){
+  scan=null;scanBusy=false;rememberScan();
+}
+function restoreScan(){
+  try{
+    const saved=JSON.parse(sessionStorage.getItem(scanKey()));
+    if(!saved)return;
+    if(Date.now()-saved.at>15*60*1000){clearScan();return;}
+    scan=saved;bodyDate=scan.when;page='Body';
+    if(!scan.result)scan.message=scan.jpeg?'Scan interrupted. Retry the estimate.':'Camera interrupted. Your weight is saved. Take the photo again.';
+    if(scan.result&&scan.usage?.day===localDate()&&scan.usage.count>photosUsed()){
+      state.aiUse=scan.usage;persist();
+    }
+  }catch{clearScan();}
+}
+function scanProblem(){
+  if(photosUsed()>=PHOTO_CAP)return 'Daily scan limit reached. You can still enter food manually.';
+  if(navigator.onLine===false)return 'Reconnect to the internet to scan food.';
+  try{return window.photoEstimate?.ready()??'Scanner is loading. Check your connection and try again.';}
+  catch{return 'Scanner setup failed. Reload and try again.';}
+}
+function showScan(){
+  if(!scan||page!=='Body'||(bodyDate||localDate())!==scan.when)return;
+  render();
+  $('meal-scan-heading')?.scrollIntoView({block:'center'});
+}
+function scanError(job,message){
+  if(scan!==job)return;
+  scanBusy=false;job.message=message;rememberScan();showScan();
+}
+async function estimatePhoto(job){
+  if(scan!==job||scanBusy||!job.jpeg)return;
+  const problem=scanProblem();
+  if(problem){scanError(job,problem);return;}
+  scanBusy=true;job.message='Estimating meal…';rememberScan();showScan();
+  let timeout;
+  try{
+    const found=await Promise.race([
+      window.photoEstimate.run(job.jpeg,job.grams),
+      new Promise((_,reject)=>{timeout=setTimeout(()=>reject(new Error('timeout')),60000);})
+    ]);
+    if(scan!==job)return;
+    if(!found.food){
+      delete job.jpeg;
+      scanError(job,'No food detected. Try another photo.');return;
+    }
+    if(!['calories','protein','carbs','fat'].every(k=>Number.isFinite(found[k])&&found[k]>=0))throw Error('incomplete');
     state.aiOk=true;
-    state.aiUse={day:localDate(),count:photosUsed()+1};persist();
-    photoMeal={...found,grams};render();notify('Rough estimate filled in. Check the numbers, then tap Add to day’s total.');
-  }catch(e){console.warn(e);notify('Photo estimates are unavailable right now. You can still add food by hand.');}
+    state.aiUse={day:localDate(),count:photosUsed()+1};
+    job.result={...found,grams:job.grams};
+    job.usage=state.aiUse;delete job.jpeg;
+    job.message='Estimate ready. Review the numbers and tap Add to day’s total.';
+    rememberScan();
+    try{await persist();}catch{job.message='Estimate ready, but device storage failed. Check your storage before logging.';}
+    if(scan===job){scanBusy=false;showScan();}
+  }catch(e){
+    const reason=e.message==='timeout'?'The estimate timed out.':e.message==='incomplete'?'The estimate was incomplete.':'Could not estimate this photo.';
+    scanError(job,reason+' Retry or take a new photo. No scan was counted.');
+  }finally{clearTimeout(timeout);}
+}
+function mealJPEG(source,w,h){
+  if(!w||!h)throw Error('No image');
+  const scale=Math.min(1,768/Math.max(w,h)),canvas=document.createElement('canvas');
+  canvas.width=Math.max(1,Math.round(w*scale));canvas.height=Math.max(1,Math.round(h*scale));
+  canvas.getContext('2d').drawImage(source,0,0,canvas.width,canvas.height);
+  const url=canvas.toDataURL('image/jpeg',.82);
+  if(!url.startsWith('data:image/jpeg;base64,'))throw Error('Image encoding failed');
+  return url;
+}
+function nativeMealCamera(job){
+  // Keep this input outside the view that cloud sync can redraw.
+  const input=el('input',null,document.body);
+  input.type='file';input.accept='image/*';input.hidden=true;input.setAttribute('capture','environment');
+  input.oncancel=()=>{input.remove();scanError(job,'Camera closed. You can try again.');};
+  input.onchange=async()=>{
+    const file=input.files?.[0];input.remove();
+    if(job!==scan)return;
+    let bitmap;
+    try{
+      bitmap=await createImageBitmap(file,{resizeQuality:'medium'});
+      if(job!==scan)return;
+      job.jpeg=mealJPEG(bitmap,bitmap.width,bitmap.height);
+      bitmap.close?.();bitmap=null;
+      await estimatePhoto(job);
+    }catch{scanError(job,'Unable to open the image. Try taking another photo.');}
+    finally{bitmap?.close?.();}
+  };
+  input.click();
+}
+async function openMealCamera(job){
+  if(!navigator.mediaDevices?.getUserMedia||!window.HTMLDialogElement){nativeMealCamera(job);return;}
+  const dialog=el('dialog',null,document.body,'confirm-dialog');
+  dialog.setAttribute('aria-label','Food camera');
+  const video=el('video',null,dialog);
+  video.autoplay=true;video.muted=true;video.playsInline=true;
+  video.style.cssText='display:block;width:100%;max-height:55vh;border-radius:12px;object-fit:contain';
+  const info=el('p','Opening camera…',dialog,'muted');
+  const actions=el('div',null,dialog,'settings-actions section-gap');
+  let stream,closed=false;
+  function stop(){stream?.getTracks().forEach(track=>track.stop());video.srcObject=null;}
+  function close(){
+    closed=true;stop();window.removeEventListener('pagehide',close);
+    if(dialog.open)dialog.close();dialog.remove();
+  }
+  function cancel(){close();scanError(job,'Camera closed. Your weight is saved.');}
+  dialog.oncancel=e=>{e.preventDefault();cancel();};
+  window.addEventListener('pagehide',close);
+  const capture=button('Capture',actions,()=>{
+    if(scan!==job){close();return;}
+    try{
+      const jpeg=mealJPEG(video,video.videoWidth,video.videoHeight);
+      stop();video.remove();capture.remove();
+      const preview=el('img',null,null);preview.alt='Meal preview';preview.src=jpeg;preview.style.cssText=video.style.cssText;
+      dialog.prepend(preview);
+      info.textContent=job.grams?job.grams+' g · Ready to estimate':'Ready to estimate';
+      button('Use photo',actions,()=>{close();job.jpeg=jpeg;estimatePhoto(job);},'primary');
+      button('Retake',actions,()=>{close();openMealCamera(job);});
+    }catch{info.textContent='Camera is not ready. Try again.';}
+  },'primary');
+  capture.disabled=true;
+  button('Cancel',actions,cancel);
+  button('Use phone camera',actions,()=>{close();nativeMealCamera(job);});
+  try{
+    dialog.showModal();
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:960}},audio:false});
+    if(closed||job!==scan){close();return;}
+    video.srcObject=stream;await video.play();
+    if(closed)return;
+    capture.disabled=false;info.textContent='Fit the whole meal in the frame.';
+  }catch{
+    stop();capture.remove();video.remove();
+    info.textContent='Camera preview unavailable. Use your phone camera instead.';
+  }
 }
 function body() {
   const when=bodyDate||localDate();
@@ -692,29 +810,47 @@ function body() {
   const status=el('p','',c,'inline-status'); status.id='nutrition-send-status'; status.setAttribute('role','status');
   const food=card($('view'),'Add food','section-gap');
   foodSearch(food,addFood);
-  el('h3','Manual entry or photo',food,'section-gap');
+  el('h3','Manual entry or photo',food,'section-gap').id='meal-scan-heading';
+  const current=scan?.when===when?scan:null;
+  if(current?.message){
+    const info=el('p',current.message,food,'inline-status');
+    info.setAttribute('role','status');
+  }
   const foodGrid=el('div',null,food,'field-grid'), meal={};
   for(const [key,label] of [['calories','Calories'],['protein','Protein (g)'],['carbs','Carbs (g)'],['fat','Fat (g)']]) {
-    const input=field(foodGrid,label,'number',photoMeal?Math.round(photoMeal[key]):'');input.min='0';input.step='any';meal[key]=input;
+    const input=field(foodGrid,label,'number',current?.result?Math.round(current.result[key]):'');input.min='0';input.step='any';meal[key]=input;
   }
   const scanner=el('div',null,food,'meal-scanner section-gap');
-  const grams=field(scanner,'Meal weight (g, optional)','number',photoMeal?.grams??'');
+  const grams=field(scanner,'Meal weight (g, optional)','number',current?.grams??'');
   grams.inputMode='decimal';grams.min='0';grams.step='any';grams.placeholder='Food only';
-  cameraButton(scanner,'Take a food photo ('+(PHOTO_CAP-photosUsed())+' left today)',file=>{
+  const take=button('Take a food photo ('+Math.max(0,PHOTO_CAP-photosUsed())+' left today)',scanner,()=>{
+    if(scanBusy)return;
     if(grams.validity.badInput||(grams.value!==''&&!(grams.valueAsNumber>0))){
       notify('Use a positive meal weight or leave it blank.');grams.focus();return;
     }
-    estimatePhoto(file,grams.value===''?null:grams.valueAsNumber);
+    const problem=scanProblem();
+    if(problem){notify(problem);return;}
+    scan={when,grams:grams.value===''?null:grams.valueAsNumber,at:Date.now(),message:'Waiting for a photo…'};
+    rememberScan();openMealCamera(scan);
   });
+  take.disabled=scanBusy;grams.disabled=scanBusy;
+  if(current&&!scanBusy){
+    if(current.jpeg)button('Retry estimate',food,()=>{
+      if(grams.validity.badInput||(grams.value!==''&&!(grams.valueAsNumber>0))){grams.focus();return;}
+      current.grams=grams.value===''?null:grams.valueAsNumber;
+      estimatePhoto(current);
+    },'section-gap');
+    button('Discard scan',food,()=>{clearScan();render();},'subtle section-gap');
+  }
   button('Add to day’s total',food,()=>{
     const added=Object.entries(meal).filter(([,i])=>i.value!=='');
     if(!added.length||added.some(([,i])=>!(+i.value>=0&&Number.isFinite(+i.value)))){notify('Enter at least one positive number.');return;}
-    addFood(Object.fromEntries(added.map(([key,input])=>[key,Number(input.value)])));
+    addFood(Object.fromEntries(added.map(([key,input])=>[key,Number(input.value)])),true);
   },'primary section-gap');
-  function addFood(portion) {
+  function addFood(portion,manual=false) {
     const next={...state.body[when]};
     for(const [key,value] of Object.entries(portion))next[key]=Math.round((Number(next[key]||0)+value)*10)/10;
-    next.at=Date.now();state.body[when]=next;photoMeal=null;
+    next.at=Date.now();state.body[when]=next;if(manual&&current===scan&&!scanBusy)clearScan();
     persist();render();notify(when===localDate()?'Food added to today’s totals.':'Food added to totals for '+displayDate(when)+'.');
   }
   planCard(el('div',null,$('view'),'section-gap'));
@@ -2115,7 +2251,7 @@ window.workspace={
       if(!mine&&used&&await askConfirm('Move the log saved in this browser into this account? Choose OK only if it is yours.'))
         await run('readwrite',s=>{s.put(structuredClone(state),next);s.put(emptyState(),'state');});
     }
-    location.reload();
+    clearScan();location.reload();
     return true;
   },
   export:()=>({photos:state.photos.filter(p=>p.driveId).map(({id,driveId,pose,date,name})=>({id,driveId,pose,date,name})),sessions:state.sessions,body:state.body,aiUse:state.aiUse||null,nutritionPlan:state.nutritionPlan||null,program:state.program||null,splitGuide:state.splitGuide||null,programAt:state.programAt||0}),
@@ -2142,7 +2278,8 @@ async function start(){
     state={...base,...saved,settings:{...base.settings,...(saved.settings||{})}};
     applyProgram();
     const todayCode=WEEK[(new Date().getDay()+6)%7];if(P[todayCode])day=todayCode;
-    render();
+    restoreScan();render();
+    if(scan)$('meal-scan-heading')?.scrollIntoView({block:'center'});
     loadGoogle().catch(()=>{});
     window.workspaceReady=true;
     window.dispatchEvent(new Event('workspace-ready'));
