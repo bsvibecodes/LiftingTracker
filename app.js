@@ -274,7 +274,7 @@ function train() {
           notify('Enter a valid weight and rep count first.');r.focus();return;
         }
         x.w=+w.value;x.r=+r.value;x.done=!x.done;x.at=Date.now();
-        persist(); if(x.done){timerEnd=Date.now()+restSeconds*1000;notify('Set logged on this device.');}
+        persist(); if(x.done){armAlarm();timerEnd=Date.now()+restSeconds*1000;notify('Set logged on this device.');}
         render();
       },'check');
       check.setAttribute('aria-label','Set '+(i+1)+' done');check.setAttribute('aria-pressed',String(x.done));check.disabled=!!x.synced;
@@ -300,13 +300,16 @@ function train() {
   el('p','Send completed sets when you are ready.',sync,'muted');
   button('Add sets to sheet',sync,()=>syncSets(), 'primary wide section-gap');
   const timer=card(support,'Rest timer','timer-panel');
-  el('div','0:00',timer,'timer').id='timer-display';
-  const actions=el('div',null,timer,'timer-actions');
+  const readout=el('div','',timer,'timer');
+  readout.id='timer-display';
+  readout.setAttribute('role','timer');
+  const actions=el('div',null,timer,'timer-actions presets');
   for(const seconds of [90,120,240]) button(clock(seconds),actions,()=>{
-    restSeconds=seconds;timerEnd=Date.now()+seconds*1000;updateTimer();
+    armAlarm();restSeconds=seconds;timerEnd=Date.now()+seconds*1000;updateTimer();
   });
-  button('+30s',actions,()=>{timerEnd=Math.max(Date.now(),timerEnd)+30000;updateTimer();});
-  button('Stop',actions,()=>{timerEnd=0;stopAlarm();notify('');updateTimer();});
+  const controls=el('div',null,timer,'timer-actions controls');
+  button('+30s',controls,()=>{armAlarm();timerEnd=Math.max(Date.now(),timerEnd)+30000;updateTimer();});
+  button('Stop',controls,()=>{timerEnd=0;stopAlarm();updateTimer();});
   const plate=card(support,'Plate calculator','plate-panel');
   const input=field(plate,'Total on a 45 lb bar','number','');input.min='45';input.step='0.5';
   const display=el('div',null,plate,'plate');
@@ -321,34 +324,47 @@ function train() {
 }
 function clock(seconds) {seconds=Math.max(0,Math.ceil(seconds));return Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');}
 // Rest alarm. It can only ring while the app is open; the screen is kept awake for that.
-let audio=null, alarmLoop=0, rungFor=0, wakeLock=null;
+let audio=null, alarmTimeout=0, rungFor=0, wakeLock=null;
+let tones=[], previousSession=null;
 function armAlarm(){
-  const Ctx=window.AudioContext||window.webkitAudioContext;if(!Ctx)return;
-  audio ||= new Ctx();
-  if(audio.state!=='running')audio.resume().catch(()=>{});
-}
-// Phones only allow sound after a tap.
-document.addEventListener('pointerdown',armAlarm,{passive:true});
-function beep(){
-  if(!audio)return;
-  for(let i=0;i<4;i++){
-    const osc=audio.createOscillator(), gain=audio.createGain(), at=audio.currentTime+i*.2;
-    osc.type='square';osc.frequency.value=1500;
-    gain.gain.setValueAtTime(.5,at);gain.gain.setValueAtTime(0,at+.12);
-    osc.connect(gain).connect(audio.destination);osc.start(at);osc.stop(at+.13);
-  }
-  navigator.vibrate?.([200,100,200]);
+  try {
+    const Ctx=window.AudioContext||window.webkitAudioContext;
+    if(!Ctx)return;
+    audio ||= new Ctx();
+    if(audio.state!=='running')audio.resume().catch(()=>{});
+  } catch {}
 }
 function startAlarm(){
-  stopAlarm();armAlarm();
-  // On iPhone this lets the sound play with the silent switch on.
-  if(navigator.audioSession)navigator.audioSession.type='playback';
-  let times=0;beep();
-  alarmLoop=setInterval(()=>{if(++times>=20)stopAlarm();else beep();},1000);
+  stopAlarm();
+  try {
+    if(navigator.audioSession){
+      previousSession=navigator.audioSession.type;
+      navigator.audioSession.type='playback';
+    }
+  } catch {}
+  armAlarm();
+  alarmTimeout=setTimeout(stopAlarm,1100);
+  try { navigator.vibrate?.([180,80,180]); } catch {}
+  try {
+    if(!audio)return;
+    for(const [i,hz] of [784,1046.5].entries()){
+      const osc=audio.createOscillator(), gain=audio.createGain(), at=audio.currentTime+i*.19;
+      osc.frequency.value=hz;
+      gain.gain.setValueAtTime(0,at);
+      gain.gain.linearRampToValueAtTime(.32,at+.012);
+      gain.gain.exponentialRampToValueAtTime(.0001,at+.62);
+      osc.connect(gain).connect(audio.destination);
+      osc.start(at);osc.stop(at+.63);tones.push(osc);
+    }
+  } catch {}
 }
 function stopAlarm(){
-  clearInterval(alarmLoop);alarmLoop=0;navigator.vibrate?.(0);
-  if(navigator.audioSession)navigator.audioSession.type='auto';
+  clearTimeout(alarmTimeout);alarmTimeout=0;
+  for(const tone of tones)try{tone.stop();tone.disconnect();}catch{}
+  tones=[];
+  try{navigator.vibrate?.(0);}catch{}
+  try{if(previousSession!==null)navigator.audioSession.type=previousSession;}catch{}
+  previousSession=null;
 }
 async function keepAwake(on){
   try{
@@ -357,16 +373,19 @@ async function keepAwake(on){
   }catch{}
 }
 function updateTimer() {
-  const running=timerEnd>Date.now();
+  const now=Date.now(), running=timerEnd>now;
   if(document.visibilityState==='visible')keepAwake(running);
-  if(running&&alarmLoop)stopAlarm();
+  if(running&&alarmTimeout)stopAlarm();
   if(timerEnd&&!running&&rungFor!==timerEnd){
     rungFor=timerEnd;
-    if(Date.now()-timerEnd<60000){startAlarm();notify('Rest complete. Tap Stop to silence.');}
+    if(now-timerEnd<60000)startAlarm();
   }
   const d=$('timer-display');if(!d)return;
-  const left=timerEnd?Math.max(0,Math.ceil((timerEnd-Date.now())/1000)):0;
-  d.textContent=timerEnd && !left?'Rest complete':clock(left);
+  const mode=!timerEnd?'idle':running?'running':'complete';
+  const panel=d.parentElement;
+  if(panel.dataset.mode!==mode)panel.dataset.mode=mode;
+  const label=running?clock((timerEnd-now)/1000):timerEnd?'Rest complete':'';
+  if(d.textContent!==label)d.textContent=label;
 }
 setInterval(updateTimer,250);
 function usdaMacros(item) {
@@ -571,7 +590,11 @@ function body() {
     persist();render();notify(when===localDate()?'Food added to today’s totals.':'Food added to totals for '+displayDate(when)+'.');
   }
   planCard(el('div',null,$('view'),'section-gap'));
-  const p=card($('view'),'Progress photos','section-gap');
+}
+
+function progressPhotos(parent) {
+  const p=card(parent,'Progress photos');
+  const photoDate=field(p,'Photo date','date',localDate());
   const actions=el('div',null,null,'settings-actions photo-actions section-gap');
   if(!googleConnected()) {
     el('p','Connect Google Drive before opening or uploading photos.',p,'muted');
@@ -581,12 +604,16 @@ function body() {
   p.append(actions);
   const pose=el('select',null,el('label','Photo view',p));
   for(const name of ['Front','Side','Back']){const o=el('option',name,pose);o.value=name;}
-  const camera=cameraButton(p,'Take a progress photo',uploadProgress);
-  camera.disabled=!googleConnected();
+  const upload=field(p,'Upload a progress photo','file','');
+  upload.accept='image/*';
+  upload.onchange=()=>uploadProgress(upload.files[0]);
+  upload.disabled=!googleConnected();
   async function uploadProgress(selected){
-    if(!selected||camera.disabled)return;
+    if(!selected||upload.disabled)return;
+    const when=photoDate.value;
+    if(!when){notify('Choose a photo date first.');upload.value='';return;}
     const chosenPose=pose.value;
-    camera.disabled=true;pose.disabled=true;
+    upload.disabled=true;pose.disabled=true;
     try {
       await photoUser();
       if(!googleConnected()){notify('Connect Google Drive first.');return;}
@@ -599,7 +626,7 @@ function body() {
       const photo=await window.progressVault.upload(accessToken,blob,chosenPose,when);
       state.photos.push(photo);await persist();render();notify(photo.organizationPending?'Photo saved. Open the photo wall to finish organizing Drive files.':'Photo saved to Progress Photos in Google Drive.');
     } catch(e){notify(photoError(e));}
-    finally{camera.disabled=!googleConnected();pose.disabled=false;}
+    finally{upload.value="";upload.disabled=!googleConnected();pose.disabled=false;}
   };
   if(state.photos.some(x=>!x.driveId) || legacyMigrationMessage) {
     el('p','Older photos move automatically after Google Drive is connected. Previous sheet syncs may still contain copies.',p,'muted');
@@ -703,9 +730,9 @@ function photoWall() {
   wallObserver?.disconnect();wallObserver=null;
   const epoch=wallEpoch;
   hero('PRIVATE PROGRESS','Photo wall','This wall locks when you leave it.');
-  button('Lock and return to Body',$('view'),()=>{closePhotoWall();page='Body';notify('');render();window.scrollTo(0,0);},'subtle');
+  button('Lock and return to Progress',$('view'),()=>{closePhotoWall();page='Progress';notify('');render();window.scrollTo(0,0);},'subtle');
   const photos=[...state.photos].sort((a,b)=>b.date.localeCompare(a.date));
-  if(!photos.length){el('p','No progress photos yet. Upload one from Body.', $('view'),'muted section-gap');return;}
+  if(!photos.length){el('p','No progress photos yet. Upload one from Progress.', $('view'),'muted section-gap');return;}
   const grid=el('div',null,$('view'),'photo-grid section-gap');
   const load=(photo,img,placeholder)=>{
     if(!wallUnlocked||epoch!==wallEpoch)return;
@@ -735,10 +762,10 @@ function photoWall() {
   }
 }
 document.addEventListener('visibilitychange',()=>{
-  if(document.visibilityState==='hidden' && page==='Photos'){closePhotoWall();page='Body';render();}
+  if(document.visibilityState==='hidden' && page==='Photos'){closePhotoWall();page='Progress';render();}
 });
-window.addEventListener('pagehide',()=>{closePhotoWall();if(page==='Photos'){page='Body';render();}});
-$('auth-btn')?.addEventListener('click',()=>{if(page==='Photos'){closePhotoWall();page='Body';render();}},{capture:true});
+window.addEventListener('pagehide',()=>{closePhotoWall();if(page==='Photos'){page='Progress';render();}});
+$('auth-btn')?.addEventListener('click',()=>{if(page==='Photos'){closePhotoWall();page='Progress';render();}},{capture:true});
 
 function chart(parent,points) {
   if(points.length<2){el('p','Log at least two dates to see a chart.',parent,'muted');return;}
@@ -1011,6 +1038,7 @@ async function loadSheetHistory(draw,quiet){
 function progress() {
   hero('LIFTING TRENDS','Progress','Estimated one-rep maximums from your logged sets.');
   const stack=el('div',null,$('view'),'stack');
+  progressPhotos(stack);
   const records=allRecords();
   for(const lift of LIFTS) {
     const by={};
