@@ -217,7 +217,7 @@ function allRecords() {
   }
   return records;
 }
-const hasTop = name => ['Bench',fs,'Back squat','Deadlift',RDL].includes(liftGroup(name));
+const hasTop = name => ['Bench',fs,'Back squat','Deadlift'].includes(liftGroup(name));
 function previous(name) {
   const group=liftGroup(name);
   return allRecords().filter(x=>liftGroup(x.n)===group && (group!=='Bench' || (x.paused===true)===(name===pb)))
@@ -1273,7 +1273,7 @@ function settings() {
   const csv=card(stack,'Spreadsheet export');
   button('Download workout CSV',csv,()=>{
     const rows=[['Date','Exercise','Weight (lb)','Reps','Sets','Top set','Paused']];
-    for(const x of allRecords())rows.push([x.date,x.n,x.w,x.r,x.count,hasTop(x.n)&&!!x.top,!!x.paused]);
+    for(const x of allRecords())rows.push([x.date,x.n,x.w,x.r,x.count,hasTop(x.n)?!!x.top:'',!!x.paused]);
     download('lifting-log-'+localDate()+'.csv',rows.map(r=>r.map(v=>'"'+String(v??'').replace(/"/g,'""')+'"').join(',')).join('\n'),'text/csv');
   },'section-gap');
   const install=card(stack,'Install on your phone');
@@ -1405,7 +1405,7 @@ async function places(groups, {createMissing=false}={}){
     if(!createMissing && !await askConfirm('Your sheet has no place for: '+missing.join(', ')+'. Add new tabs for these? Your existing tabs stay as they are.'))return null;
     for(const g of missing){
       const header=g==='Nutrition'?['Date','Weight','Calories','Protein','Carbs','Fat']:['Date','Exercise','Weight','Reps','Sets','Top Set',...(g==='Bench'?['Paused']:[]),'Notes'];
-      if(g==='Accessories')header.splice(5,1);
+      if(g==='Accessories'||g===RDL)header.splice(5,1);
       const added=await sheetsAPI(':batchUpdate','POST',{requests:[{addSheet:{properties:{title:g}}}]});
       await sheetsAPI('/values:batchUpdate','POST',{valueInputOption:'RAW',data:[{range:rangeName(g,'A1'),values:[header]}]});
       await sheetsAPI(':batchUpdate','POST',{requests:[boldHeader(added.replies[0].addSheet.properties.sheetId)]});
@@ -1460,7 +1460,7 @@ async function rdlPlan(book,explicit,needed){
     requests.push({addSheet:{properties:{sheetId:id,title:RDL,gridProperties:{rowCount:1000,columnCount:26,frozenRowCount:1}}}});
     trackerLayout().addLift(requests,id,RDL);
     requests.push(boldHeader(id));
-    dst={tab:RDL,header:0,grid:[['Date','Weight','Reps','Sets','','Volume','Top Set','Notes']],cols:{date:0,weight:1,reps:2,sets:3,top:6,notes:7}};
+    dst={tab:RDL,header:0,grid:[['Date','Weight','Reps','Sets','','Volume','Notes']],cols:{date:0,weight:1,reps:2,sets:3,notes:6}};
   }
   const skip=formulaColumns(dst);
   const change=(sheetId,rowIndex,columnIndex,v)=>{
@@ -1534,7 +1534,7 @@ async function syncSets() {
       const kg=p.cols.weight!==undefined&&/kg/i.test(String(p.grid[p.header]?.[p.cols.weight]??''));
       const w=kg?Math.round(Number(x.w)*4.5359237)/10:Number(x.w);
       const values={date,exercise:x.n,weight:w,reps:Number(x.r),sets:1,e1rm:estimate(w,x.r),volume:w*Number(x.r),
-        top:group==='Accessories'?undefined:!!x.top,paused:group==='Bench'?!!x.paused:undefined,notes:x.notes||undefined};
+        top:group==='Accessories'||group===RDL?undefined:!!x.top,paused:group==='Bench'?!!x.paused:undefined,notes:x.notes||undefined};
       const writes=Object.entries(p.cols).filter(([f,i])=>!skip.has(i)&&values[f]!==undefined&&values[f]!==null);
       let row=next.get(p.tab)??lastUsedRow(p,['date','exercise','weight','reps'],skip)+1;
       while(writes.some(([,i])=>!blank(p.grid[row]?.[i])))row++;
@@ -1772,39 +1772,41 @@ function parseDay(text,label){
 }
 function starterPlan([frequency,equipment,goal,length,sports]){
   const count=frequency+2;
-  const gym=equipment===0,home=equipment===1;
-  const moves=gym?
-    ['Leg press',flat,'Seated cable row','Glute bridge','Machine shoulder press','Lat pulldown','Reverse lunge','Seated hamstring curl','Incline machine press','Chest-supported row']:
-    home?['Goblet squat','Dumbbell floor press','One-arm dumbbell row','Glute bridge','Dumbbell shoulder press','Dumbbell pullover','Reverse lunge','Dumbbell Romanian deadlift','Incline push-up','Bent-over dumbbell row']:
-    ['Chair squat','Incline push-up','Prone W raise','Glute bridge','Wall push-up','Prone Y raise','Reverse lunge','Single-leg glute bridge','Knee push-up','Reverse snow angel'];
-  moves.push('Dead bug','Standing calf raise','Bird dog','Side-lying leg raise');
+  const moves=equipment===0?
+    ['Leg press',flat,'Seated cable row',RDL,'Machine shoulder press','Lat pulldown','Hack squat','Seated hamstring curl','Incline machine press','Chest-supported row','Cable curl','Machine calf raise','Cable triceps extension','Leg extension','Cable lateral raise','Reverse pec deck','Pec deck','Machine hip thrust','Hammer curl','Overhead cable extension']:
+    ['Goblet squat','Dumbbell floor press','One-arm dumbbell row','Dumbbell Romanian deadlift','Dumbbell shoulder press','Dumbbell pullover','Dumbbell reverse lunge','Dumbbell sumo squat','Close-grip dumbbell press','Bent-over dumbbell row','Dumbbell curl','Dumbbell calf raise','Dumbbell triceps extension','Dumbbell split squat','Dumbbell lateral raise','Dumbbell reverse fly','Dumbbell floor fly','Dumbbell hip thrust','Dumbbell hammer curl','Dumbbell kickback'];
   const layouts=[
-    [[0,'Full body A',[0,1,2,3,10,11]],[3,'Full body B',[6,4,5,7,12,9]]],
-    [[0,'Full body A',[0,1,2,3,10,11]],[2,'Full body B',[6,4,5,7,12,13]],[4,'Full body C',[3,8,9,0,11,10]]],
-    [[0,'Upper A',[1,2,4,5,10,12]],[1,'Lower A',[0,3,6,11,10,13]],[3,'Upper B',[8,9,5,4,12,10]],[4,'Lower B',[6,7,0,11,13,12]]]
+    [[0,'Full body A',[0,1,2,3,10,11]],[3,'Full body B',[6,4,5,17,12,9]]],
+    [[0,'Full body A',[0,1,2,3,10,11]],[2,'Full body B',[6,4,5,7,12,15]],[4,'Full body C',[3,8,9,0,14,10]]],
+    [[0,'Upper A',[1,2,4,5,10,12]],[1,'Lower A',[0,3,7,11,13,17]],[3,'Upper B',[8,9,5,4,14,18]],[4,'Lower B',[6,17,13,11,3,7]]],
+    [[0,'Push',[1,4,14,12,16,19]],[1,'Pull',[2,5,15,10,9,18]],[2,'Legs',[0,3,7,11,13,17]],[4,'Upper',[8,9,4,5,10,12]],[5,'Lower',[6,17,13,11,3,7]]]
   ];
   const plan={};
   for(const [dayIndex,title,ids] of layouts[frequency]){
     const exercises=ids.slice(0,4+length).map((id,index)=>{
-      const sets=length>0&&sports!==2&&index<2&&goal!==2?3:2;
-      const reps=id>=10?'10-12':goal===0?'8-10':goal===1?'10-12':'10-15';
+      const compound=[0,1,2,3,4,6,8,9,17].includes(id)||(equipment===0?id===5:[7,13].includes(id));
+      const main=compound&&index<2;
+      const sets=length>0&&sports!==2&&(goal===1?index<3:main&&goal!==2)?3:2;
+      const reps=!compound?'10-15':goal===0?(main?'5-8':'8-10'):goal===1?'8-12':goal===3?'8-10':'10-12';
       return {n:moves[id],s:Array.from({length:sets},()=>({w:null,r:reps}))};
     });
     plan[WEEK[dayIndex]]=[title,exercises];
   }
-  const carbs=sports===2?55:sports===1||goal===2||count===4?50:45;
+  const carbs=sports===2?55:sports===1||goal===2||count>=4?50:45;
   const protein=goal===2?15:20;
   const fat=100-carbs-protein;
-  const note=sports===2?'Include a carb-rich snack between training sessions and protein with your next meal.':
+  const note=goal===3?'Keep strength training consistent and fuel your workouts with regular meals. For individual weight goals, talk with a sports dietitian.':
+    sports===2?'Include a carb-rich snack between training sessions and protein with your next meal.':
     goal===2?'Include carbs before activity and a mix of carbs and protein afterward.':'Spread protein across meals and include carbs around training.';
   const macros=carbs+'% carbs · '+protein+'% protein · '+fat+'% fat';
-  return {plan,macros,note,description:count===4?'Upper / lower · 4 days':'Full body · '+count+' days'};
+  const description=count===5?'Push / pull / legs / upper / lower · 5 days':count===4?'Upper / lower · 4 days':'Full body · '+count+' days';
+  return {plan,macros,note,description};
 }
 function splitQuiz(save){
   const questions=[
-    ['How many days can you lift each week?',['2 days','3 days','4 days']],
-    ['What equipment do you have?',['Full gym','Dumbbells','Bodyweight only']],
-    ['What is your main goal?',['Build strength','Build muscle','General fitness']],
+    ['How many days can you lift each week?',['2 days','3 days','4 days','5 days']],
+    ['What equipment do you have?',['Full gym','Dumbbells']],
+    ['What is your main goal?',['Build strength','Build muscle','General fitness','Lose fat']],
     ['How long can you train?',['About 30 minutes','About 45 minutes','An hour or more']],
     ['How often do you play sports or do cardio?',['Rarely','1–3 days a week','4 or more days a week']]
   ];
@@ -1822,6 +1824,7 @@ function splitQuiz(save){
     const title=el('h2',review?'Your weekly split':questions[i][0],dialog);
     title.id='split-title';title.tabIndex=-1;
     if(!review){
+      if(i===2)el('p','Strength emphasizes lifting heavier weights for fewer reps. Building muscle emphasizes muscle size with more moderate reps and sets. Both develop strength and size.',dialog,'muted');
       questions[i][1].forEach((label,j)=>{
         const option=button(label,dialog,()=>{answers[i]=j;draw(i+1);},'quiz-answer');
         option.setAttribute('aria-pressed',String(answers[i]===j));
@@ -1834,7 +1837,7 @@ function splitQuiz(save){
         el('summary',dayNames[d]+' · '+name,box);
         el('p',planText(ex),box,'quiz-exercises');
       }
-      el('p','Start light and learn each movement with a coach. Leave a few reps in reserve. Rest on unlisted days.',dialog,'muted');
+      el('p','Learn each movement first. Once your form is consistent, aim for one rep in reserve (RIR) on compound lifts. On the last set of a stable isolation exercise, you can stop at technical failure, when another clean rep is no longer possible.',dialog,'muted');
       el('h3','Suggested macro balance',dialog,'section-gap');
       el('p',result.macros,dialog,'quiz-highlight');
       el('p','Approximate shares of daily energy. '+result.note,dialog);
@@ -1936,7 +1939,7 @@ const mappingLabels = {
   protein:'Protein',carbs:'Carbs',fat:'Fat'
 };
 const mappingGroups = ['Bench','Front Squat','Back Squat','Deadlift',RDL,'Accessories','Nutrition'];
-const fieldsFor = group => mappingFields[group==='Nutrition'?'nutrition':group==='Accessories'?'accessory':'lift'].filter(f=>f!=='paused'||group==='Bench');
+const fieldsFor = group => mappingFields[group==='Nutrition'?'nutrition':group==='Accessories'?'accessory':'lift'].filter(f=>(f!=='paused'||group==='Bench')&&(f!=='top'||group!==RDL));
 const requiredFor = group => group==='Nutrition'?['date']:group==='Accessories'?['date','weight','reps','exercise']:['date','weight','reps'];
 function columnName(index) {
   let result='';
@@ -2040,11 +2043,11 @@ function trackerLayout(){
   const e1rm='=ARRAYFORMULA(IF(B2:B="","",IF(B2:B="DELOAD","",IF(C2:C="","",IF(C2:C=0,"",IF(C2:C=1,B2:B,IF(C2:C<=10,B2:B*((1+C2:C/30)+(36/(37-C2:C))+C2:C^0.1)/3,IF(C2:C<=15,(100*B2:B)/(52.2+41.9*EXP(-0.055*C2:C)),""))))))))';
   const volume='=ARRAYFORMULA(IF(B2:B="","",IF(B2:B="DELOAD","",B2:B*C2:C*D2:D)))';
   const fill='=ARRAYFORMULA(IF(E2:E="","",SCAN("",A2:A,LAMBDA(p,c,IF(c="",p,c)))))';
-    const bench=tab==='Bench', end=bench?10:9;  // only Bench has a Paused column
+    const bench=tab==='Bench', end=bench?10:tab===RDL?8:9;
     requests.push(
-      write(s,0,0,[['Date','Weight','Reps','Sets','="e1RM: " & ROUND(MAX(E2:E))','Volume','Top Set',...(bench?['Paused']:[]),'Notes','Date']]),
+      write(s,0,0,[['Date','Weight','Reps','Sets','="e1RM: " & ROUND(MAX(E2:E))','Volume',...(tab===RDL?[]:['Top Set']),...(bench?['Paused']:[]),'Notes','Date']]),
       write(s,1,4,[[e1rm,volume]]), write(s,1,end-1,[[fill]]),
-      {setDataValidation:{range:area(s,1,1000,6,bench?8:7),rule:{condition:{type:'BOOLEAN'}}}},
+      ...(tab===RDL?[]:[{setDataValidation:{range:area(s,1,1000,6,bench?8:7),rule:{condition:{type:'BOOLEAN'}}}}]),
       dates(s,0), dates(s,end-1), number(area(s,0,1000,4,5),'0'),
       format(area(s,0,1000,end-1,end),{textFormat:{foregroundColorStyle:{rgbColor:{red:1,green:1,blue:1}}}},'textFormat.foregroundColorStyle'),
       {setBasicFilter:{filter:{range:area(s,0,1000,0,end)}}});
@@ -2073,7 +2076,7 @@ async function buildTemplate(){
     const filled='LOOKUP(ROW('+col('A')+'),ROW('+col('A')+')/('+col('A')+'<>""),'+col('A')+')';
     const last='MAX(FILTER('+col('A')+',ISNUMBER('+col('F')+')))', monday=last+'-WEEKDAY('+last+',2)';
     return [tab,'=MAX('+t+'E:E)',
-      '=IFERROR(INDEX('+tops('B')+','+best+')&" × "&INDEX('+tops('C')+','+best+'),"")',
+      tab===RDL?'':'=IFERROR(INDEX('+tops('B')+','+best+')&" × "&INDEX('+tops('C')+','+best+'),"")',
       '=IFERROR(SUM(FILTER('+col('F')+','+filled+'>='+monday+'+1,'+filled+'<='+monday+'+7)),0)'];
   };
   const dash=id('Dashboard');
