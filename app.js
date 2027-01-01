@@ -1412,9 +1412,6 @@ function settings() {
   button('Connect Google Sheets',c,()=>connectGoogle(),'section-gap');
   loadGoogle().catch(()=>{});loadPicker().catch(()=>{});
   el('p',accessToken && Date.now()<tokenExpires?'Connected for this browser session.':'Not connected. No data is sent until you choose to sync.',c,'notice-inline');
-  if(state.settings.sheetId)button('Set up Romanian Deadlift',c,async()=>{
-    try{if(await ensureGoogle())await upgradeRDL(true);}catch(e){notify('Sheet update stopped. '+e.message);}
-  },'section-gap');
   button('Match my sheet layout',c,()=>openSheetMapping(c),'section-gap');
   if(state.settings.sheetMapping) el('p','Custom column mapping is saved on this device.',c,'muted');
   const cloud=card(stack,'Cross-device cloud sync');
@@ -1601,13 +1598,13 @@ function lastUsedRow({grid,header,cols},keys,skip){
   return last;
 }
 // Move only recognized lift rows, keeping the rest of each source row intact.
-async function rdlPlan(book,explicit,needed){
+async function rdlPlan(book,needed){
   const named=g=>[...book.tabs.keys()].find(t=>TAB_NAMES[g].includes(cleanName(t)));
   const mapped=g=>state.settings.sheetMapping?.groups?.[g]?.tab;
   const sourceTab=mapped('Accessories')||named('Accessories');
   const targetTab=mapped(RDL)||named(RDL);
-  if(!sourceTab&&!explicit&&!needed)return null;
-  if(sourceTab&&!mapped('Accessories')&&!explicit&&!needed){
+  if(!sourceTab&&!needed)return null;
+  if(sourceTab&&!mapped('Accessories')&&!needed){
     const grid=await book.grid(sourceTab);
     if(!findHeader(grid,c=>['date','exercise','weight','reps'].every(k=>k in c)))return null;
   }
@@ -1616,7 +1613,7 @@ async function rdlPlan(book,explicit,needed){
   if(src)for(let i=src.header+1;i<src.grid.length;i++){
     if(pullType(src.grid[i]?.[src.cols.exercise])===RDL)matches.push(i);
   }
-  if(!explicit&&!needed&&!matches.length)return null;
+  if(!needed&&!matches.length)return null;
   if(targetTab===sourceTab&&targetTab)throw Error('Map Romanian Deadlift to a separate tab first.');
   if(targetTab&&!matches.length)return null;
   const requests=[];
@@ -1665,18 +1662,18 @@ async function rdlPlan(book,explicit,needed){
   return {requests,moved,skipped,sourceTab,targetTab,signature:JSON.stringify([src?.grid,dst.grid,requests])};
 }
 let movingRDL=false;
-async function upgradeRDL(explicit=false,needed=false){
+async function upgradeRDL(needed=false){
   if(movingRDL)throw Error('A sheet update is in progress.');
   movingRDL=true;
   try{
     const sheet=state.settings.sheetId;
-    const plan=await rdlPlan(await openBook(),explicit,needed);
-    if(!plan){if(explicit)notify('Romanian Deadlift is ready. No accessory entries to move.');return;}
+    const plan=await rdlPlan(await openBook(),needed);
+    if(!plan)return;
     const warning=plan.skipped?' '+plan.skipped+' rows need manual review and will stay in Accessories.':'';
     if(!plan.requests.length){notify('No rows moved.'+warning);return true;}
     const message=(plan.targetTab?'':'Add a Romanian Deadlift tab? ')+(plan.moved?'Move '+plan.moved+' Romanian deadlift entries from “'+plan.sourceTab+'” to “'+(plan.targetTab||RDL)+'”?':'')+warning;
     if(!await askConfirm(message))return false;
-    const check=await rdlPlan(await openBook(),explicit,needed);
+    const check=await rdlPlan(await openBook(),needed);
     if(sheet!==state.settings.sheetId||check?.signature!==plan.signature)throw Error('Sheet changed. Review the update again.');
     // A single Sheets batch commits the destination and source changes together.
     await sheetsAPI(':batchUpdate','POST',{requests:plan.requests});
@@ -1690,7 +1687,7 @@ async function syncSets() {
   for(const s of Object.values(state.sessions))for(const x of Object.values(s.sets))
     if(x.done && !x.synced)pending.push({x,date:s.date,group:groupOf(x.n)});
   try{
-    const upgraded=await upgradeRDL(false,pending.some(p=>p.group===RDL));
+    const upgraded=await upgradeRDL(pending.some(p=>p.group===RDL));
     if(upgraded===false)return;
     if(!pending.length){if(upgraded!==true)notify('There are no unsent sets.');return;}
   }catch(e){notify('Sheet update stopped. '+e.message);return;}
@@ -1969,6 +1966,18 @@ function starterPlan([frequency,equipment,goal,length,sports]){
   const description=count===5?'Push/Pull/Legs/Upper/Lower · 5 days':count===4?'Upper/Lower · 4 days':'Full Body · '+count+' days';
   return {plan,macros,description};
 }
+function splitDay(parent,dayCode,name,prefix){
+  const row=el('div',null,parent,'quiz-day');
+  const toggle=button(dayNames[dayCode]+' · '+name,row,()=>{
+    panel.hidden=!panel.hidden;
+    toggle.setAttribute('aria-expanded',String(!panel.hidden));
+  },'quiz-answer');
+  const panel=el('div',null,row);
+  panel.id=prefix+'-'+dayCode;panel.hidden=true;
+  toggle.setAttribute('aria-controls',panel.id);
+  toggle.setAttribute('aria-expanded','false');
+  return {toggle,panel};
+}
 function splitQuiz(save){
   const questions=[
     ['How many days can you lift each week?',['2 days','3 days','4 days','5 days']],
@@ -2023,14 +2032,8 @@ function splitQuiz(save){
       const result=starterPlan(answers);
       el('p',result.description,dialog,'quiz-highlight');
       for(const [d,[name,ex]] of Object.entries(result.plan)){
-        const row=el('div',null,dialog,'quiz-day');
-        const toggle=button(dayNames[d]+' · '+name,row,()=>{
-          detail.hidden=!detail.hidden;
-          toggle.setAttribute('aria-expanded',String(!detail.hidden));
-        },'quiz-answer');
-        const detail=el('p',planText(ex),row,'quiz-exercises');
-        detail.id='quiz-'+d;detail.hidden=true;
-        toggle.setAttribute('aria-controls',detail.id);toggle.setAttribute('aria-expanded','false');
+        const {panel}=splitDay(dialog,d,name,'quiz');
+        el('p',planText(ex),panel,'quiz-exercises');
       }
       const summary=el('div',null,dialog,'quiz-nutrition');
       if(mode){
@@ -2114,7 +2117,6 @@ function splitQuiz(save){
 }
 function programEditor(stack){
   const c=card(stack,'Workout program');
-  button('Help me build a split',c,()=>splitQuiz(save),'primary section-gap');
   if(state.splitGuide){
     const guide=el('details',null,c,'section-gap');
     el('summary','Suggested macro balance',guide);
@@ -2123,12 +2125,11 @@ function programEditor(stack){
   }
   el('p','One exercise per line, such as “Flat bench: 1x2-4, 2x5-7”. Leave rest days empty.',c,'muted');
   const inputs=WEEK.map(d=>{
-    const box=el('details',null,c,'section-gap');const title=el('summary',d+(P[d]?' · '+P[d][0]:' · Rest'),box);
+    const {toggle:title,panel:box}=splitDay(c,d,P[d]?.[0]||'Rest','program');
     const name=field(box,'Day name','text',P[d]?.[0]||'');
     const list=el('textarea',null,box);list.rows=8;list.value=P[d]?planText(P[d][1]):'';list.setAttribute('aria-label',d+' exercises');
     list.style.cssText='width:100%;box-sizing:border-box;font:inherit;padding:8px';
-    // Show the new day name in the heading when the person leaves the box, before saving.
-    name.onchange=()=>{title.textContent=d+' · '+(name.value.trim()||(list.value.trim()?'Workout':'Rest'));};
+    name.oninput=list.oninput=()=>{title.textContent=dayNames[d]+' · '+(name.value.trim()||(list.value.trim()?'Workout':'Rest'));};
     return {d,name,list};
   });
   const save=(plan,guide=null,nutrition=null)=>{
@@ -2139,15 +2140,16 @@ function programEditor(stack){
     }
     persist();render();notify(nutrition?'Split and nutrition goals saved.':'Program saved.');
   };
-  button('Save program',c,()=>{
+  const actions=el('div',null,c,'settings-actions section-gap');
+  button('Save program',actions,()=>{
     try{
       const plan={};
       for(const {d,name,list} of inputs){const ex=parseDay(list.value,d);if(ex.length)plan[d]=[name.value.trim()||'Workout',ex];}
       if(!Object.keys(plan).length)throw new Error('Add at least one exercise first.');
       save(plan);
     }catch(e){notify(e.message);}
-  },'primary section-gap');
-  button('Use the sample split',c,async()=>{if(await askConfirm('Replace your program with the sample split? Logged workouts stay.'))save(structuredClone(DEFAULT_PROGRAM));},'section-gap');
+  },'primary');
+  button('Help me build a split',actions,()=>splitQuiz(save));
 }
 
 // Linking a sheet: drive.file only grants access to files the person picks or this app creates.
@@ -2297,6 +2299,11 @@ async function openSheetMapping(parent) {
   await loadMappingHeaders();
 }
 // Builds a blank copy of the Strength Tracker layout in a newly created spreadsheet.
+// Ignore empty formula cells when deciding whether a touch-and-go estimate exists.
+function benchBest(prefix=''){
+  const e=prefix+'E2:E',paused=prefix+'H2:H';
+  return 'IFNA(MAX(FILTER('+e+',ISNUMBER('+e+'),'+paused+'<>TRUE)),MAX('+e+'))';
+}
 function trackerLayout(){
   const area=(sheetId,r0,r1,c0,c1)=>({sheetId,startRowIndex:r0,endRowIndex:r1,startColumnIndex:c0,endColumnIndex:c1});
   const cell=v=>v===''?{}:{userEnteredValue:String(v).startsWith('=')?{formulaValue:v}:{stringValue:v}};
@@ -2311,7 +2318,7 @@ function trackerLayout(){
   const fill='=ARRAYFORMULA(IF(E2:E="","",SCAN("",A2:A,LAMBDA(p,c,IF(c="",p,c)))))';
     const bench=tab==='Bench', end=bench?10:tab===RDL?8:9;
     requests.push(
-      write(s,0,0,[['Date','Weight','Reps','Sets','="e1RM: " & ROUND(MAX(E2:E))','Volume',...(tab===RDL?[]:['Top Set']),...(bench?['Paused']:[]),'Notes','Date']]),
+      write(s,0,0,[['Date','Weight','Reps','Sets','="e1RM: " & ROUND('+(bench?benchBest():'MAX(E2:E)')+')','Volume',...(tab===RDL?[]:['Top Set']),...(bench?['Paused']:[]),'Notes','Date']]),
       write(s,1,4,[[e1rm,volume]]), write(s,1,end-1,[[fill]]),
       ...(tab===RDL?[]:[{setDataValidation:{range:area(s,1,1000,6,bench?8:7),rule:{condition:{type:'BOOLEAN'}}}}]),
       dates(s,0), dates(s,end-1), number(area(s,0,1000,4,5),'0'),
@@ -2341,7 +2348,7 @@ async function buildTemplate(){
     const best='MATCH(MAX('+tops('E')+'),'+tops('E')+',0)';
     const filled='LOOKUP(ROW('+col('A')+'),ROW('+col('A')+')/('+col('A')+'<>""),'+col('A')+')';
     const last='MAX(FILTER('+col('A')+',ISNUMBER('+col('F')+')))', monday=last+'-WEEKDAY('+last+',2)';
-    return [tab,'=MAX('+t+'E:E)',
+    return [tab,tab==='Bench'?'='+benchBest(t):'=MAX('+t+'E:E)',
       tab===RDL?'':'=IFERROR(INDEX('+tops('B')+','+best+')&" × "&INDEX('+tops('C')+','+best+'),"")',
       '=IFERROR(SUM(FILTER('+col('F')+','+filled+'>='+monday+'+1,'+filled+'<='+monday+'+7)),0)'];
   };
