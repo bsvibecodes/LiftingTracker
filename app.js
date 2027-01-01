@@ -210,12 +210,113 @@ function liftGroup(name) {
   if(name==='Back squat' || name===fs || name==='Deadlift') return name;
   return name;
 }
-function allRecords() {
+// Imported history is read-only. A repeated set counts once per occurrence,
+// even when Sheets combines several identical sets on one row.
+function liftIdentity(n,date,w,r,paused){
+  let group=liftGroup(n);
+  if(group==='Bench')group=paused||n===pb?pb:flat;
+  return JSON.stringify([date,group.trim().toLowerCase(),Math.round(w*10),+r]);
+}
+function addSheetRecords(records,rows){
+  if(!rows?.length)return records;
+  const existing=new Map();
+  for(const x of records){
+    const key=liftIdentity(x.n,x.date,x.w,x.r,x.paused);
+    existing.set(key,(existing.get(key)||0)+(+x.count||1));
+  }
+  for(const [n,date,w,r,count,top,paused] of rows){
+    const id=liftIdentity(n,date,w,r,paused);
+    const extra=count-(existing.get(id)||0);
+    if(extra>0)records.push({n,date,w,r,count:extra,top,paused,id:'sheet-'+id,fromSheet:true,synced:true});
+  }
+  return records;
+}
+function readLiftTab(p,group){
+  const {grid,cols,header}=p, rows=[];
+  const kg=/kg/i.test(grid[header]?.[cols.weight]||'');
+  const checked=v=>v===true||/^(true|yes|1|x)$/i.test(String(v).trim());
+  const names={'Front Squat':fs,'Back Squat':'Back squat',Bench:flat,Deadlift:'Deadlift',[RDL]:RDL};
+  let date='',skipped=0;
+  for(const row of grid.slice(header+1)){
+    const cell=k=>row?.[cols[k]];
+    if(!blank(cell('date')))date=dayOf(cell('date'));
+    if(blank(cell('weight'))&&blank(cell('reps'))){if(blank(cell('date')))date='';continue;}
+    const reps=Number(cell('reps')),weight=Number(cell('weight')),count=blank(cell('sets'))?1:Number(cell('sets'));
+    let n=String(cell('exercise')||names[group]||'').trim();
+    if(!date||date>localDate()||!n||!Number.isFinite(weight)||weight<0||!(Number.isInteger(reps)&&reps>0)||!(Number.isInteger(count)&&count>0)){
+      skipped++;continue;
+    }
+    const label=cleanName(n);
+    const paused=checked(cell('paused'))||/^(competitionpausedbench|pausedflatbench|pausedbenchpress|pausedbench|comppausedbench)$/.test(label);
+    if(group==='Bench'||TAB_NAMES.Bench.includes(label)||paused&&label.includes('bench'))n=paused?pb:flat;
+    else if(label==='backsquat')n='Back squat';
+    else if(label==='frontsquat')n=fs;
+    else n=pullType(n)||n;
+    const w=kg?Math.round(weight*22.0462262)/10:weight;
+    rows.push([n,date,w,reps,count,hasTop(n)&&checked(cell('top')),n===pb]);
+  }
+  return {rows,skipped};
+}
+function combineLiftHistory(oldRows,rows){
+  const grouped=new Map();
+  for(const row of rows){
+    const [n,date,w,r,count,top,paused]=row,key=liftIdentity(n,date,w,r,paused);
+    const prev=grouped.get(key);
+    if(prev){prev[4]+=count;prev[5]||=top;}else grouped.set(key,[...row]);
+  }
+  for(const old of oldRows){
+    const [n,date,w,r,count,top,paused]=old,key=liftIdentity(n,date,w,r,paused);
+    const match=grouped.get(key);
+    if(!match)grouped.set(key,old);
+    else {match[4]=Math.max(match[4],count);match[5]||=top;}
+  }
+  return [...grouped.values()].sort((a,b)=>a[1].localeCompare(b[1])||a[0].localeCompare(b[0]));
+}
+async function importLifts(btn){
+  if(!state.settings.sheetId){notify('Choose your tracker sheet first.');return;}
+  btn.disabled=true;
+  const owner=state,sheet=state.settings.sheetId;
+  const sameSheet=()=>state===owner&&sheet===state.settings.sheetId;
+  try{
+    if(!await ensureGoogle()||!sameSheet())return;
+    notify('Reading workout history…');
+    const book=await openBook('UNFORMATTED_VALUE'),seen=new Set(),incoming=[];
+    let skipped=0;
+    for(const group of mappingGroups){
+      if(group==='Nutrition')continue;
+      if(!sameSheet())throw Error('The linked sheet changed.');
+      const named=[...book.tabs.keys()].some(t=>TAB_NAMES[group].includes(cleanName(t)));
+      if(!named&&!state.settings.sheetMapping?.groups?.[group]?.tab)continue;
+      const p=await locate(book,group);
+      if(!p||seen.has(p.tab))continue;
+      seen.add(p.tab);
+      const result=readLiftTab(p,group);
+      incoming.push(...result.rows);skipped+=result.skipped;
+    }
+    if(!incoming.length){notify('No valid training rows found. Check Match my sheet layout.');return;}
+    const before=state.sheetLifts;
+    const rows=combineLiftHistory(before?.rows||[],incoming);
+    const base=allRecords(false);
+    const total=list=>list.reduce((n,x)=>n+(x.count||1),0);
+    const added=total(addSheetRecords(base,rows))-total(allRecords());
+    if(!added){notify('No new sets to import.'+(skipped?' Skipped '+skipped+' incomplete rows.':''));return;}
+    const dates=incoming.map(x=>x[1]).sort();
+    const msg='Import '+added+' additional sets from '+seen.size+' tabs for '+displayDate(dates[0])+' – '+displayDate(dates.at(-1))+'? Your sheet stays unchanged.'+(skipped?' Skipping '+skipped+' invalid or incomplete rows.':'');
+    if(!await askConfirm(msg))return;
+    if(!sameSheet()||state.sheetLifts!==before)throw Error('History changed. Please run the import again.');
+    const next={rows,at:Date.now()};
+    state.sheetLifts=next;
+    try{await persist();}catch(e){if(state.sheetLifts===next)state.sheetLifts=before;throw e;}
+    render();notify('Imported '+added+' sets. See Progress and History.');
+  }catch(e){notify('Could not import workouts. '+e.message);}
+  finally{btn.disabled=false;}
+}
+function allRecords(includeSheet=true) {
   const records=(state.seedHistory||HIST).map(([name,date,w,r,count],i)=>({id:'import-'+i,n:name,date,w,r,count,imported:true}));
   for(const s of Object.values(state.sessions)) for(const x of Object.values(s.sets)) {
     if(x.done) records.push({...x,date:s.date,day:s.day,count:1});
   }
-  return records;
+  return includeSheet?addSheetRecords(records,state.sheetLifts?.rows):records;
 }
 const hasTop = name => ['Bench',fs,'Back squat','Deadlift'].includes(liftGroup(name));
 function previous(name) {
@@ -306,6 +407,7 @@ function train() {
           notify('Enter a valid weight and rep count first.');r.focus();return;
         }
         x.w=+w.value;x.r=+r.value;x.done=!x.done;x.at=Date.now();
+        if(x.done)renewOnSave();
         persist(); if(x.done){armAlarm();timerEnd=Date.now()+restSeconds*1000;notify('Set logged on this device.');}
         render();
       },'check');
@@ -456,13 +558,19 @@ function loadPantry(){
     if(!response.ok)throw Error('Catalog unavailable');
     return response.json();
   }).then(data=>{
-    pantry=data.map(([name,calories,protein,carbs,fat,grams])=>({
+    pantry=data.map(([name,calories,protein,carbs,fat,grams,portion])=>({
       name,words:foodWords(name),source:'USDA',catalog:true,values:{calories,protein,carbs,fat},
-      serving:grams?{grams,calories:Math.round(calories*grams/100)}:null
+      serving:grams?{grams,portion,calories:Math.round(calories*grams/100)}:null
     }));
   }).catch(()=>{pantryRequest=null;});
   return pantryRequest;
 }
+// Manufacturer label for ShopRite item 00251615000002, 112 g per serving.
+const packagedFoods=[{
+  name:'Bowl & Basket Boneless Skinless Chicken Breast with Rib Meat · Raw',
+  words:foodWords('Bowl and Basket boneless skinless chicken breasts with rib meat raw'),
+  source:'Package',serving:{grams:112,calories:140},values:{calories:125,protein:2500/112,carbs:0,fat:400/112}
+}];
 function foodWords(s){
   return s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f'’]/g,'').match(/[a-z0-9]+/g)||[];
 }
@@ -470,15 +578,22 @@ const GRAMS_PER_OZ=28.349523125;
 function foodServing(item,values){
   const amount=Number(item.servingSize??item.serving_quantity);
   const unit=String(item.servingSizeUnit||item.serving_quantity_unit||'').trim().toLowerCase();
-  const label=String(item.serving_size||item.householdServingFullText||'').toLowerCase();
+  const label=[item.serving_size,item.householdServingFullText].filter(Boolean).join(' ').toLowerCase();
   let grams=0;
   if(/^(g|grm|grams?)$/.test(unit))grams=amount;
   else if(/^(oz|onz|ounces?)$/.test(unit))grams=amount*GRAMS_PER_OZ;
   if(!(grams>0)){
-    const match=label.match(/(?:^|[\s(])(\d+(?:[.,]\d+)?)\s*(?:g|grams?)\b/);
-    const oz=label.match(/(?:^|[\s(])(\d+(?:[.,]\d+)?)\s*(?:oz|ounces?)\b/);
+    const match=label.match(/(?:^|[\s(])(\d+(?:[.,]\d+)?)\s*(?:g|gr|grams?)\b/);
+    const oz=label.match(/(?:^|[\s(])(\d+(?:[.,]\d+)?|\d+\/\d+)\s*(?:oz|ounces?)\b/);
     if(match)grams=Number(match[1].replace(',','.'));
-    else if(oz&&!/fl(?:uid)?\.?\s*(?:oz|ounces?)/.test(label))grams=Number(oz[1].replace(',','.'))*GRAMS_PER_OZ;
+    else if(oz&&!/fl(?:uid)?\.?\s*(?:oz|ounces?)/.test(label)){
+      const [num,den=1]=oz[1].replace(',','.').split('/');
+      grams=Number(num)/Number(den)*GRAMS_PER_OZ;
+    }
+  }
+  if(!(grams>0)){
+    const portion=item.foodPortions?.find(p=>p.gramWeight>0&&/serving|portion/i.test(p.modifier||p.portionDescription||''));
+    if(portion)grams=Number(portion.gramWeight);
   }
   if(!Number.isFinite(grams)||grams<=0)return null;
   const kcal=item.nutriments?.['energy-kcal_serving'];
@@ -486,8 +601,9 @@ function foodServing(item,values){
 }
 function servingText(row){
   const s=row.serving;
-  if(!s)return 'Serving size unavailable · '+Math.round(row.values.calories)+' kcal per 100 g';
-  return s.calories+' kcal per serving · '+Number(s.grams.toFixed(2))+' g / '+Number((s.grams/GRAMS_PER_OZ).toFixed(2))+' oz';
+  if(!s||(!s.portion&&s.grams===100))return Math.round(row.values.calories)+' kcal per 100 g';
+  const label=s.portion?'kcal per '+s.portion:'kcal per serving';
+  return s.calories+' '+label+' · '+Number(s.grams.toFixed(2))+' g'+(s.portion?.endsWith(' oz')?'':' / '+Number((s.grams/GRAMS_PER_OZ).toFixed(2))+' oz');
 }
 function foodRows(data,source){
   const rows=[];
@@ -503,23 +619,44 @@ function foodRows(data,source){
     if(!title)continue;
     const brand=item.brandName||item.brandOwner||(Array.isArray(item.brands)?
       item.brands.map(b=>b.replace(/^[a-z]{2}:/,'').replace(/-s$/,"'s").replace(/-/g,' ').replace(/\b\w/g,c=>c.toUpperCase())).join(', '):item.brands);
-    const name=[title,brand].filter(Boolean).join(' · ');
-    rows.push({name,values,source,serving:foodServing(item,values),words:foodWords(name)});
+    const name=brand&&!foodWords(brand).every(w=>foodWords(title).includes(w))?title+' · '+brand:title;
+    rows.push({name,title,brand,values,source,serving:foodServing(item,values),words:foodWords(name)});
   }
   return rows;
 }
+function productKey(row){
+  if(row.catalog&&!/nabisco|kellogg|general mills|kraft|campbell/i.test(row.name))return row.name.toLowerCase();
+  const tokens=foodWords(row.title||row.name);
+  const brand=foodWords(row.brand||'');
+  // Ignore package sizes, word order, and parent-company labels.
+  const containsBrand=brand.some(w=>tokens.includes(w));
+  const manufacturer=brand.filter(w=>!['nabisco','mondelez','international','inc','llc','company','foods','and'].includes(w));
+  const list=[...tokens,...(containsBrand||tokens.includes('ritz')?[]:manufacturer)];
+  const parts=list.map(w=>w==='crackers'?'cracker':w).filter(w=>
+    !/^(?:the|and|nabisco|mondelez|party|family|size|salte|kjeks|original|classic|box|boxes|pack|packs|package|oz|g|ct|\d+(?:x\d+)?(?:oz|g|ct)?)$/.test(w));
+  return [...new Set(parts)].sort().join(' ')||row.name.toLowerCase();
+}
 function rankFoods(rows,words,raw){
-  const unique=new Map();
+  const unique=new Map(),frequency=new Map(),candidates=[];
+  const exact=words.map(w=>w==='crackers'?'cracker':w).sort().join(' ');
   for(const row of rows){
-    if(raw&&(row.source!=='USDA'||!row.words.includes('raw')))continue;
-    const hits=words.map(w=>row.words.some(x=>x===w)?3:row.words.some(x=>x.startsWith(w))?2:0);
+    if(raw&&!row.words.includes('raw'))continue;
+    const hits=words.map(w=>row.words.some(x=>x===w)?3:row.words.some(x=>x.startsWith(w)||(w.endsWith('s')&&x===w.slice(0,-1)))?2:0);
     if(!hits.every(Boolean))continue;
-    const key=row.words.join(' ')+':'+(row.serving?.grams||0)+':'+JSON.stringify(Object.values(row.values).map(Math.round));
-    const score=hits.reduce((a,b)=>a+b,0)+(hits.every(Boolean)?20:0)
+    const key=productKey(row);
+    const score=(key===exact?12:0)+hits.reduce((a,b)=>a+b,0)+(hits.every(Boolean)?20:0)
       +(row.words.join(' ').includes(words.join(' '))?5:0)
-      +(row.catalog?6:0)
+      +(row.catalog?6:0)+(row.source==='Package'?15:0)+(row.serving?3:0)
       -(row.words.some(w=>['cured','corned','roll','imitation','breaded','canned','smoked'].includes(w)&&!words.includes(w))?8:0);
-    if(!unique.has(key))unique.set(key,{...row,score});
+    const vote=key+'|'+row.serving?.grams+'|'+row.serving?.calories;
+    candidates.push({row,key,score,vote});
+    if(row.serving)frequency.set(vote,(frequency.get(vote)||0)+1);
+  }
+  for(const {row,key,score,vote} of candidates){
+    const prev=unique.get(key);
+    const quality=(row.serving?100:0)+(row.source==='Package'?200:0)+(row.serving?.grams===100?0:5)
+      +score+Math.min(20,(frequency.get(vote)||0)*2)-Math.min(3,row.name.length/100);
+    if(!prev||quality>prev.quality)unique.set(key,{...row,score,quality});
   }
   return [...unique.values()].sort((a,b)=>b.score-a.score||a.name.length-b.name.length);
 }
@@ -555,6 +692,7 @@ function foodSearch(parent,save){
     el('p',servingText(choice),results,'muted');
     const weight=field(results,raw.checked?'Raw weight (g)':'Weight (g)','number','');
     weight.step='any';weight.min='0';weight.inputMode='decimal';
+    if(choice.serving)weight.placeholder=String(Number(choice.serving.grams.toFixed(2)));
     const preview=el('p','',results,'muted');
     preview.setAttribute('role','status');
     const add=button('Log weighed food',results,()=>{
@@ -594,16 +732,29 @@ function foodSearch(parent,save){
   }
   function search(immediate=false){
     cancel();selected=false;items=[];results.replaceChildren();status.textContent='';
-    const words=foodWords(query.value),term=words.join(' ');
+    const words=foodWords(query.value).filter(w=>w!=='and'),term=words.join(' ');
     if(term.length<2)return;
     const id=version,onlyRaw=raw.checked;
     const key=Number(onlyRaw)+'_'+term;
     const cached=foodCache.get(key);
     const found=cached?[...cached]:[];
     let local=[],finished=false,failed=false;
+    let alternatives=[];
+    function closestFoods(){
+      for(let n=Math.min(3,words.length-1);n>=2;n--){
+        const tail=words.slice(-n);
+        const options=rankFoods(pantry,tail,onlyRaw);
+        if(options.length)return options.slice(0,6);
+      }
+      return [];
+    }
     function refresh(){
       if(id!==version||!query.isConnected)return;
       const ranked=rankFoods([...local,...found],words,onlyRaw);
+      if(!ranked.length&&finished&&alternatives.length){
+        show(alternatives.map(row=>({...row,name:'Similar · '+row.name})));
+        status.textContent='No exact match. Showing similar foods.';return;
+      }
       show(ranked);
       status.textContent=ranked.length?'':!finished?'Searching…':
         navigator.onLine===false?'No offline matches. Reconnect to search more foods.':
@@ -611,7 +762,8 @@ function foodSearch(parent,save){
     }
     function matchLocal(){
       if(id!==version||!query.isConnected)return;
-      local=rankFoods(pantry.concat(...foodCache.values()),words,onlyRaw).slice(0,50);
+      local=rankFoods(packagedFoods.concat(pantry,...foodCache.values()),words,onlyRaw).slice(0,50);
+      if(!local.length)alternatives=closestFoods();
       refresh();
     }
     if(pantry.length)matchLocal();else loadPantry().then(matchLocal);
@@ -622,7 +774,7 @@ function foodSearch(parent,save){
       const deadline=setTimeout(()=>ctrl.abort(),9000);
       const sources=[];
       if(!onlyRaw)sources.push(['Open Food Facts','https://search.openfoodfacts.org/search?'+new URLSearchParams({
-        q:term,page_size:'40',fields:'product_name,brands,nutriments,serving_size,serving_quantity,serving_quantity_unit'
+        q:term,page_size:'75',fields:'product_name,brands,nutriments,serving_size,serving_quantity,serving_quantity_unit'
       })]);
       if(!local.length||immediate||onlyRaw){
         const params=new URLSearchParams({api_key:'DEMO_KEY',pageSize:'75',query:onlyRaw?term+' raw':term});
@@ -747,6 +899,38 @@ function mealJPEG(source,w,h){
   if(!url.startsWith('data:image/jpeg;base64,'))throw Error('Image encoding failed');
   return url;
 }
+function reviewMeal(job,jpeg){
+  if(scan!==job||scanBusy)return;
+  const dialog=el('dialog',null,document.body,'confirm-dialog');
+  dialog.setAttribute('aria-label','Review meal photo');
+  const preview=el('img',null,dialog);
+  preview.src=jpeg;preview.alt='Meal preview';
+  preview.style.cssText='display:block;width:100%;max-height:43dvh;object-fit:contain;border-radius:12px;margin-bottom:12px';
+  const weight=field(dialog,'Meal weight (g, optional)','number',job.grams??'');
+  weight.min='0.1';weight.step='any';weight.inputMode='decimal';weight.placeholder='Food only';
+  const message=el('p','',dialog,'muted');
+  const actions=el('div',null,dialog,'settings-actions section-gap');
+  function close(){dialog.close();dialog.remove();}
+  function readWeight(){
+    if(weight.validity.badInput||(weight.value!==''&&!(weight.valueAsNumber>0))){
+      message.textContent='Enter a positive weight or leave it blank.';weight.focus();return false;
+    }
+    job.grams=weight.value===''?null:weight.valueAsNumber;
+    return true;
+  }
+  const send=button('Estimate macros',actions,()=>{
+    if(!readWeight()||scan!==job||scanBusy)return;
+    send.disabled=true;close();job.jpeg=jpeg;job.at=Date.now();rememberScan();estimatePhoto(job);
+  },'primary');
+  button('Retake',actions,()=>{
+    if(!readWeight())return;
+    close();delete job.jpeg;rememberScan();openMealCamera(job);
+  });
+  function cancel(){close();delete job.jpeg;scanError(job,'Photo discarded.');}
+  button('Cancel',actions,cancel);
+  dialog.oncancel=e=>{e.preventDefault();cancel();};
+  dialog.showModal();
+}
 function nativeMealCamera(job){
   // Keep this input outside the view that cloud sync can redraw.
   const input=el('input',null,document.body);
@@ -759,9 +943,9 @@ function nativeMealCamera(job){
     try{
       bitmap=await createImageBitmap(file,{resizeQuality:'medium'});
       if(job!==scan)return;
-      job.jpeg=mealJPEG(bitmap,bitmap.width,bitmap.height);
+      const jpeg=mealJPEG(bitmap,bitmap.width,bitmap.height);
       bitmap.close?.();bitmap=null;
-      await estimatePhoto(job);
+      reviewMeal(job,jpeg);
     }catch{scanError(job,'Unable to open the image. Try taking another photo.');}
     finally{bitmap?.close?.();}
   };
@@ -789,12 +973,7 @@ async function openMealCamera(job){
     if(scan!==job){close();return;}
     try{
       const jpeg=mealJPEG(video,video.videoWidth,video.videoHeight);
-      stop();video.remove();capture.remove();
-      const preview=el('img',null,null);preview.alt='Meal preview';preview.src=jpeg;preview.style.cssText=video.style.cssText;
-      dialog.prepend(preview);
-      info.textContent=job.grams?job.grams+' g · Ready to estimate':'Ready to estimate';
-      button('Use photo',actions,()=>{close();job.jpeg=jpeg;estimatePhoto(job);},'primary');
-      button('Retake',actions,()=>{close();openMealCamera(job);});
+      close();reviewMeal(job,jpeg);
     }catch{info.textContent='Camera is not ready. Try again.';}
   },'primary');
   capture.disabled=true;
@@ -860,6 +1039,7 @@ function body() {
     if(Object.values(fields).some(i=>i.value!=='' && (+i.value<0 || !Number.isFinite(+i.value)))){notify('Enter valid positive values.');return;}
     const entry=Object.fromEntries(Object.entries(fields).filter(([,i])=>i.value!=='').map(([k,i])=>[k,+i.value]));
     entry.at=Date.now();
+    renewOnSave();
     return saveForm(saveEntry,state.body,{[when]:entry},'Daily entry saved on this device.');
   },'primary section-gap');
   const updateEntry=()=>{
@@ -902,11 +1082,7 @@ function body() {
   });
   take.disabled=scanBusy;grams.disabled=scanBusy;
   if(current&&!scanBusy){
-    if(current.jpeg)button('Retry estimate',food,()=>{
-      if(grams.validity.badInput||(grams.value!==''&&!(grams.valueAsNumber>0))){grams.focus();return;}
-      current.grams=grams.value===''?null:grams.valueAsNumber;
-      estimatePhoto(current);
-    },'section-gap');
+    if(current.jpeg)button('Review and retry',food,()=>reviewMeal(current,current.jpeg),'section-gap');
     button('Discard scan',food,()=>{clearScan();render();},'subtle section-gap');
   }
   button('Add to day’s total',food,()=>{
@@ -917,7 +1093,7 @@ function body() {
   function addFood(portion,manual=false) {
     const next={...state.body[when]};
     for(const [key,value] of Object.entries(portion))next[key]=Math.round((Number(next[key]||0)+value)*10)/10;
-    next.at=Date.now();state.body[when]=next;if(manual&&current===scan&&!scanBusy)clearScan();
+    renewOnSave();next.at=Date.now();state.body[when]=next;if(manual&&current===scan&&!scanBusy)clearScan();
     persist();render();notify(when===localDate()?'Food added to today’s totals.':'Food added to totals for '+displayDate(when)+'.');
   }
   planCard(el('div',null,$('view'),'section-gap'));
@@ -989,7 +1165,7 @@ function closePhotoWall() {
   wallUrls.clear();wallLoads.clear();
 }
 async function openPhotoWall() {
-  if(!googleConnected()){notify('Connect Google Drive first, then tap View progress photos.');return;}
+  if(!googleConnected()&&!await connectGoogle(false))return;
   if(wallOpening)return;
   wallOpening=true;
   const originPage=page;
@@ -1468,9 +1644,11 @@ function settings() {
   el('p',state.settings.sheetId?'Linked sheet: '+(state.settings.sheetName||'your tracker'):'Link a sheet from your Google Drive, or have one made for you.',c,'muted');
   button('Choose from Google Drive',c,()=>chooseSheet(),'primary section-gap');
   button('Create a new tracker sheet',c,()=>createSheet(),'section-gap');
-  button('Connect Google Sheets',c,()=>connectGoogle(),'section-gap');
+  button('Connect Google Sheets',c,()=>connectGoogle(true),'section-gap');
   loadGoogle().catch(()=>{});loadPicker().catch(()=>{});
-  el('p',accessToken && Date.now()<tokenExpires?'Connected for this browser session.':'Not connected. No data is sent until you choose to sync.',c,'notice-inline');
+  el('p',connectionLabel(),c,'notice-inline').id='google-connection-label';
+  const importButton=button('Import workout history',c,()=>importLifts(importButton),'section-gap');
+  if(state.sheetLifts?.rows?.length)el('p','Workout history imported '+displayDate(localDate(new Date(state.sheetLifts.at)))+'. Reimport to include new sets.',c,'muted');
   button('Match my sheet layout',c,()=>openSheetMapping(c),'section-gap');
   if(state.settings.sheetMapping) el('p','Custom column mapping is saved on this device.',c,'muted');
   const cloud=card(stack,'Cross-device cloud sync');
@@ -1478,7 +1656,7 @@ function settings() {
   el('p','',cloud,'notice-inline').id='cloud-status';
   updateCloudStatus();
   if(state.cloud?.enabled) {
-    button('Sync now',cloud,()=>cloudSync(), 'primary section-gap');
+    button('Sync now',cloud,async()=>{if(await ensureGoogle())await cloudSync();}, 'primary section-gap');
     button('Pause cloud sync',cloud,()=>{state.cloud.enabled=false;persist();notify('Cloud sync paused on this device.');render();},'section-gap');
   } else button('Enable cloud sync',cloud,enableCloud,'primary section-gap');
   const backup=card(stack,'Backup and transfer');
@@ -1515,8 +1693,42 @@ function loadGoogle() {
 }
 const DRIVE_SCOPE='https://www.googleapis.com/auth/drive.file';
 const googleConnected=()=>!!accessToken && Date.now()<tokenExpires;
-window.addEventListener('drive-authorization-expired',()=>{accessToken='';tokenExpires=0;render();});
-function connectGoogle() {
+let googleRequest=null,nextAutoConnect=0;
+function connectionLabel(){
+  if(googleConnected())return 'Google Sheets connected.';
+  return state.settings.sheetId?'Sheet linked. Google access renews on your next Sheets action.':'Choose or create a sheet to link it.';
+}
+function refreshGoogleStatus(){
+  const label=$('google-connection-label');
+  if(label)label.textContent=connectionLabel();
+  if(state?.cloud?.enabled&&!googleConnected()){
+    cloudMessage='Changes stay queued until Google access resumes.';
+    updateCloudStatus();
+  }
+}
+function expireDrive(){accessToken='';tokenExpires=0;refreshGoogleStatus();}
+window.addEventListener('drive-authorization-expired',expireDrive);
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='visible'&&state)refreshGoogleStatus();
+});
+window.addEventListener('online',()=>{
+  if(state?.cloud?.enabled&&googleConnected())scheduleCloud();
+});
+function connectGoogle(interactive=true){
+  if(googleRequest)return googleRequest;
+  if(!interactive&&googleConnected())return Promise.resolve(true);
+  googleRequest=requestDriveAccess(interactive).finally(()=>{googleRequest=null;});
+  return googleRequest;
+}
+// GIS needs a user gesture. Renew during a sync-enabled save, never from a timer.
+function renewOnSave(){
+  if(!state.cloud?.enabled||!state.settings.sheetId||googleConnected()||googleRequest||
+    !navigator.userActivation?.isActive||navigator.onLine===false||Date.now()<nextAutoConnect||
+    !window.google?.accounts?.oauth2)return;
+  nextAutoConnect=Date.now()+10*60*1000;
+  void connectGoogle(false).then(ok=>{if(ok)nextAutoConnect=0;});
+}
+function requestDriveAccess(interactive) {
   if(!DEFAULT_CLIENT_ID){notify('Google connection is not configured.');return Promise.resolve(false);}
   // GIS must open its popup directly from a click. Loading the library or
   // waiting for device verification first can consume the browser gesture.
@@ -1536,9 +1748,9 @@ function connectGoogle() {
             notify('Google Drive permission was not granted. Tap Connect and allow Drive access.');resolve(false);return;
           }
           accessToken=response.access_token;tokenExpires=Date.now()+Number(response.expires_in||3600)*1000-60000;
-          notify('Google connected.');render();resolve(true);
+          notify('Google connected.');refreshGoogleStatus();if(interactive)render();resolve(true);
           void migrateLegacyPhotos();
-          if(state.cloud?.enabled)cloudSync();
+          if(state.cloud?.enabled)scheduleCloud();
         },
         error_callback:error=>{
           notify(error?.type==='popup_failed_to_open'
@@ -1547,18 +1759,23 @@ function connectGoogle() {
           resolve(false);
         }
       });
-      client.requestAccessToken();
+      client.requestAccessToken({prompt:interactive?'select_account':''});
     } catch(e){notify(e.message||'Could not connect to Google.');resolve(false);}
   });
 }
 async function ensureGoogle() {
   if(accessToken && Date.now()<tokenExpires)return true;
   if(!state.settings.sheetId){notify('Link a Google Sheet in Settings first.');return false;}
-  return connectGoogle();
+  return connectGoogle(false);
 }
 async function sheetsAPI(path,method='GET',data) {
   const url='https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(state.settings.sheetId)+path;
-  const response=await fetch(url,{method,headers:{Authorization:'Bearer '+accessToken,'Content-Type':'application/json'},...(data?{body:JSON.stringify(data)}:{})});
+  const token=accessToken;
+  const response=await fetch(url,{method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(data?{body:JSON.stringify(data)}:{})});
+  if(response.status===401){
+    if(accessToken===token)expireDrive();
+    throw Error('Google access expired. Repeat this action to renew it.');
+  }
   const result=await response.json();
   if(!response.ok)throw new Error(result.error?.message||'Google Sheets request failed.');
   return result;
@@ -1584,11 +1801,11 @@ function findHeader(grid,needed){
   for(let i=0;i<Math.min(grid.length,20);i++){const cols=headerColumns(grid[i]||[]);if(needed(cols))return {header:i,cols};}
   return null;
 }
-async function openBook(){
+async function openBook(renderOption='FORMULA'){
   const meta=await sheetsAPI('?fields=sheets.properties');
   const tabs=new Map(meta.sheets.map(s=>[s.properties.title,s.properties])), grids=new Map();
   const grid=async title=>{
-    if(!grids.has(title))grids.set(title,(await sheetsAPI('/values/'+encodeURIComponent("'"+title.replace(/'/g,"''")+"'")+'?valueRenderOption=FORMULA')).values||[]);
+    if(!grids.has(title))grids.set(title,(await sheetsAPI('/values/'+encodeURIComponent("'"+title.replace(/'/g,"''")+"'")+'?valueRenderOption='+renderOption)).values||[]);
     return grids.get(title);
   };
   return {tabs,grid};
@@ -1938,7 +2155,7 @@ function scheduleCloud() {
 async function cloudSync() {
   if(!state.cloud?.enabled)return;
   if(cloudBusy){cloudAgain=true;return;}
-  if(!accessToken || Date.now()>=tokenExpires){cloudMessage='Connect Google Sheets to resume syncing.';updateCloudStatus();return;}
+  if(!googleConnected()){refreshGoogleStatus();return;}
   cloudBusy=true;
   try {
     await ensureCloudTab();
@@ -1950,12 +2167,13 @@ async function cloudSync() {
       const local=state.cloud.versions[key];
       if(!local || newer(e,local)){applyCloudEvent(e);state.cloud.versions[key]={id:e.id,stamp:e.stamp};}
     }
-    const toSend=[];
+    const toSend=[],pendingNow=new Set((state.cloud.pending||[]).map(e=>e.id));
     for(const e of state.cloud.pending||[]) {
       const cur=latestByKey.get(e.key);
       if(!cur || newer(e,cur)){toSend.push(e);latestByKey.set(e.key,e);}
     }
-    if(toSend.length){await appendCloudEvents(toSend);state.cloud.pending=[];}
+    if(toSend.length)await appendCloudEvents(toSend);
+    state.cloud.pending=(state.cloud.pending||[]).filter(e=>!pendingNow.has(e.id));
     state.cloud.initialized=true;
     cloudBaseline=snapshotEntities(cloudEntities());
     cloudMessage='Synced at '+new Date().toLocaleTimeString();
@@ -2230,7 +2448,7 @@ function loadPicker(){
     document.head.append(script);
   });
 }
-const signedIn=async()=>(accessToken && Date.now()<tokenExpires) || await connectGoogle();
+const signedIn=async()=>googleConnected() || await connectGoogle(false);
 function useSheet(id,name){
   if(state.settings.sheetId!==id){state.cloud=null;delete state.settings.sheetMapping;state.sheetHistory={};sheetHistoryLoaded=false;}
   state.settings={...state.settings,sheetId:id,sheetName:name,clientId:state.settings.clientId||DEFAULT_CLIENT_ID};
@@ -2295,12 +2513,14 @@ function guessColumn(headers,field) {
 }
 async function openSheetMapping(parent) {
   if(!state.settings.sheetId){notify('Link your spreadsheet first.');return;}
+  if(!await ensureGoogle())return;
   const panel=el('div',null,parent,'section-gap');
   const load=button('Load sheet tabs',panel,()=>loadMappingHeaders(),'primary section-gap');
   const rowInput=field(panel,'Header row number','number',state.settings.sheetMapping?.headerRow||1);
   rowInput.min='1';rowInput.max='100';rowInput.step='1';
   const content=el('div',null,panel);
   async function loadMappingHeaders() {
+    if(!await ensureGoogle())return;
     const headerRow=Number(rowInput.value);
     if(!Number.isInteger(headerRow)||headerRow<1||headerRow>100){notify('Choose a header row from 1 to 100.');return;}
     load.disabled=true;content.replaceChildren();notify('Reading spreadsheet headers…');
@@ -2466,7 +2686,7 @@ window.workspace={
     clearScan();location.reload();
     return true;
   },
-  export:()=>({photos:state.photos.filter(p=>p.driveId).map(({id,driveId,pose,date,name})=>({id,driveId,pose,date,name})),sessions:state.sessions,body:state.body,aiUse:state.aiUse||null,nutritionPlan:state.nutritionPlan||null,program:state.program||null,splitGuide:state.splitGuide||null,programAt:state.programAt||0}),
+  export:()=>({photos:state.photos.filter(p=>p.driveId).map(({id,driveId,pose,date,name})=>({id,driveId,pose,date,name})),sessions:state.sessions,body:state.body,sheetLifts:state.sheetLifts||null,aiUse:state.aiUse||null,nutritionPlan:state.nutritionPlan||null,program:state.program||null,splitGuide:state.splitGuide||null,programAt:state.programAt||0}),
   merge(remote){
     let changed=false;
     const take=(to,key,v)=>{if(v && (!to[key] || (v.at||0)>(to[key].at||0))){to[key]=v;changed=true;}};
@@ -2476,6 +2696,7 @@ window.workspace={
     }
     for(const [d,v] of Object.entries(remote.body||{}))take(state.body,d,v);
     for(const p of remote.photos||[])if(p.driveId&&!state.photos.some(x=>x.driveId===p.driveId)){state.photos.push({id:p.driveId,driveId:p.driveId,pose:p.pose,date:p.date,name:p.name});changed=true;}
+    if((remote.sheetLifts?.at||0)>(state.sheetLifts?.at||0)){state.sheetLifts=remote.sheetLifts;changed=true;}
     const use=remote.aiUse;
     if(use?.day===localDate()&&use.count>photosUsed()){state.aiUse=use;changed=true;}
     if((remote.nutritionPlan?.at||0)>(state.nutritionPlan?.at||0)){state.nutritionPlan=remote.nutritionPlan;planDraft=null;changed=true;}
