@@ -216,8 +216,16 @@ function weekDate(code){
   const d=new Date();d.setDate(d.getDate()-(d.getDay()+6)%7+WEEK.indexOf(code));
   return localDate(d);
 }
+function trainingTitle(){
+  return window.trainingFirstName?'Welcome, '+window.trainingFirstName:'Training';
+}
+window.addEventListener('training-profile',()=>{
+  const heading=$('training-heading');
+  if(heading)heading.textContent=trainingTitle();
+});
 function train() {
-  hero('WORKOUT LOG','Training','Log your sets, take a rest, and review your session.');
+  hero('WORKOUT LOG',trainingTitle(),'Log your sets, take a rest, and review your session.');
+  $('view').querySelector('h1').id='training-heading';
   if(!days.length){
     const c=card($('view'),'Set up your split');
     el('p','You don’t have any workouts yet. Add your training days and exercises in Settings, under Workout program.',c,'muted');
@@ -614,17 +622,17 @@ function cameraButton(parent, label, onPick) {
 let bodyDate='', photoMeal=null;
 const PHOTO_CAP=20;
 const photosUsed=()=>state.aiUse?.day===localDate()?state.aiUse.count:0;
-async function estimatePhoto(file){
+async function estimatePhoto(file,grams){
   const problem=window.photoEstimate?window.photoEstimate.ready():'Photo estimates could not load. Check your connection.';
   if(problem){notify(problem);return;}
   if(photosUsed()>=PHOTO_CAP){notify('You’ve used all '+PHOTO_CAP+' photos for today. You can still add food by hand.');return;}  
   notify('Estimating…');
   try{
-    const found=await window.photoEstimate.run(file);
+    const found=await window.photoEstimate.run(file,grams);
     if(!found.food){notify('No food was found in that photo.');return;}
     state.aiOk=true;
     state.aiUse={day:localDate(),count:photosUsed()+1};persist();
-    photoMeal=found;render();notify('Rough estimate filled in. Check the numbers, then tap Add to day’s total.');
+    photoMeal={...found,grams};render();notify('Rough estimate filled in. Check the numbers, then tap Add to day’s total.');
   }catch(e){console.warn(e);notify('Photo estimates are unavailable right now. You can still add food by hand.');}
 }
 function body() {
@@ -664,7 +672,15 @@ function body() {
   for(const [key,label] of [['calories','Calories'],['protein','Protein (g)'],['carbs','Carbs (g)'],['fat','Fat (g)']]) {
     const input=field(foodGrid,label,'number',photoMeal?Math.round(photoMeal[key]):'');input.min='0';input.step='any';meal[key]=input;
   }
-  cameraButton(food,'Take a food photo ('+(PHOTO_CAP-photosUsed())+' left today)',estimatePhoto);
+  const scanner=el('div',null,food,'meal-scanner section-gap');
+  const grams=field(scanner,'Meal weight (g, optional)','number',photoMeal?.grams??'');
+  grams.inputMode='decimal';grams.min='0';grams.step='any';grams.placeholder='Food only';
+  cameraButton(scanner,'Take a food photo ('+(PHOTO_CAP-photosUsed())+' left today)',file=>{
+    if(grams.validity.badInput||(grams.value!==''&&!(grams.valueAsNumber>0))){
+      notify('Use a positive meal weight or leave it blank.');grams.focus();return;
+    }
+    estimatePhoto(file,grams.value===''?null:grams.valueAsNumber);
+  });
   button('Add to day’s total',food,()=>{
     const added=Object.entries(meal).filter(([,i])=>i.value!=='');
     if(!added.length||added.some(([,i])=>!(+i.value>=0&&Number.isFinite(+i.value)))){notify('Enter at least one positive number.');return;}
@@ -1122,17 +1138,46 @@ async function loadSheetHistory(draw,quiet){
   }catch(e){tell('Could not read your sheet. '+e.message);}
 }
 
+let benchView=null;
+function liftTrend(records,lift,paused){
+  const by={};
+  for(const x of records){
+    if(liftGroup(x.n)!==lift)continue;
+    if(lift==='Bench'&&(x.n===pb||x.paused===true)!==paused)continue;
+    const v=estimate(x.w,x.r);
+    if(v!==null)by[x.date]=Math.max(by[x.date]||0,v);
+  }
+  return Object.entries(by).sort(([a],[b])=>a.localeCompare(b)).map(([date,value])=>({date,value}));
+}
 function progress() {
   hero('LIFTING TRENDS','Progress','Estimated one-rep maximums from your logged sets.');
   const stack=el('div',null,$('view'),'stack');
   const records=allRecords();
-  for(const lift of LIFTS) {
-    const by={};
-    for(const x of records.filter(x=>liftGroup(x.n)===lift)) {
-      const v=estimate(x.w,x.r);if(v!==null)by[x.date]=Math.max(by[x.date]||0,v);
+  for(const lift of LIFTS){
+    const c=card(stack,lift);
+    const bench=lift==='Bench';
+    const normal=liftTrend(records,lift,false);
+    const paused=bench?liftTrend(records,lift,true):[];
+    const switches=bench?el('div',null,c,'chips'):null;
+    const stats=el('div',null,c);
+    const controls=[];
+    function draw(usePaused){
+      const points=usePaused?paused:normal;
+      for(const [mode,btn] of controls){
+        btn.classList.toggle('selected',mode===usePaused);
+        btn.setAttribute('aria-pressed',String(mode===usePaused));
+      }
+      stats.replaceChildren();
+      el('div',points.length?Math.max(...points.map(p=>p.value))+' lb':'—',stats,'stat');
+      el('p','Best estimated max',stats,'muted');
+      chart(stats,points);
     }
-    const points=Object.entries(by).sort(([a],[b])=>a.localeCompare(b)).map(([date,value])=>({date,value}));
-    const c=card(stack,lift);el('div',points.length?Math.max(...points.map(p=>p.value))+' lb':'—',c,'stat');el('p','Best estimated max',c,'muted');chart(c,points);
+    if(bench){
+      for(const [mode,label] of [[false,'Touch and go'],[true,'Competition paused']]){
+        controls.push([mode,button(label,switches,()=>{benchView=mode;draw(mode);})]);
+      }
+    }
+    draw(bench&&(benchView??(!normal.length&&paused.length>0)));
   }
   progressPhotos(stack);
 }
@@ -1604,8 +1649,95 @@ function parseDay(text,label){
     return {n:name,s:groups.flatMap(x=>Array.from({length:+x[1]},()=>({w:null,r:x[2].toUpperCase()})))};
   });
 }
+function starterPlan([frequency,equipment,goal,length,sports]){
+  const count=frequency+2;
+  const gym=equipment===0,home=equipment===1;
+  const moves=gym?
+    ['Leg press',flat,'Seated cable row','Glute bridge','Machine shoulder press','Lat pulldown','Reverse lunge','Seated hamstring curl','Incline machine press','Chest-supported row']:
+    home?['Goblet squat','Dumbbell floor press','One-arm dumbbell row','Glute bridge','Dumbbell shoulder press','Dumbbell pullover','Reverse lunge','Dumbbell Romanian deadlift','Incline push-up','Bent-over dumbbell row']:
+    ['Chair squat','Incline push-up','Prone W raise','Glute bridge','Wall push-up','Prone Y raise','Reverse lunge','Single-leg glute bridge','Knee push-up','Reverse snow angel'];
+  moves.push('Dead bug','Standing calf raise','Bird dog','Side-lying leg raise');
+  const layouts=[
+    [[0,'Full body A',[0,1,2,3,10,11]],[3,'Full body B',[6,4,5,7,12,9]]],
+    [[0,'Full body A',[0,1,2,3,10,11]],[2,'Full body B',[6,4,5,7,12,13]],[4,'Full body C',[3,8,9,0,11,10]]],
+    [[0,'Upper A',[1,2,4,5,10,12]],[1,'Lower A',[0,3,6,11,10,13]],[3,'Upper B',[8,9,5,4,12,10]],[4,'Lower B',[6,7,0,11,13,12]]]
+  ];
+  const plan={};
+  for(const [dayIndex,title,ids] of layouts[frequency]){
+    const exercises=ids.slice(0,4+length).map((id,index)=>{
+      const sets=length>0&&sports!==2&&index<2&&goal!==2?3:2;
+      const reps=id>=10?'10-12':goal===0?'8-10':goal===1?'10-12':'10-15';
+      return {n:moves[id],s:Array.from({length:sets},()=>({w:null,r:reps}))};
+    });
+    plan[WEEK[dayIndex]]=[title,exercises];
+  }
+  const carbs=sports===2?55:sports===1||goal===2||count===4?50:45;
+  const protein=goal===2?15:20;
+  const fat=100-carbs-protein;
+  const note=sports===2?'Include a carb-rich snack between training sessions and protein with your next meal.':
+    goal===2?'Include carbs before activity and a mix of carbs and protein afterward.':'Spread protein across meals and include carbs around training.';
+  const macros=carbs+'% carbs · '+protein+'% protein · '+fat+'% fat';
+  return {plan,macros,note,description:count===4?'Upper / lower · 4 days':'Full body · '+count+' days'};
+}
+function splitQuiz(save){
+  const questions=[
+    ['How many days can you lift each week?',['2 days','3 days','4 days']],
+    ['What equipment do you have?',['Full gym','Dumbbells','Bodyweight only']],
+    ['What is your main goal?',['Build strength','Build muscle','General fitness']],
+    ['How long can you train?',['About 30 minutes','About 45 minutes','An hour or more']],
+    ['How often do you play sports or do cardio?',['Rarely','1–3 days a week','4 or more days a week']]
+  ];
+  const dialog=el('dialog',null,document.body,'confirm-dialog split-quiz');
+  dialog.setAttribute('aria-labelledby','split-title');
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  const answers=[];
+  const original=state,stamp=state.programAt;
+  function draw(i){
+    dialog.replaceChildren();
+    const review=i===questions.length;
+    const top=el('div',null,dialog,'quiz-head');
+    el('span',review?'YOUR PLAN':'QUESTION '+(i+1)+' OF '+questions.length,top,'eyebrow');
+    button('Cancel',top,()=>dialog.close(),'subtle');
+    const title=el('h2',review?'Your weekly split':questions[i][0],dialog);
+    title.id='split-title';title.tabIndex=-1;
+    if(!review){
+      questions[i][1].forEach((label,j)=>{
+        const option=button(label,dialog,()=>{answers[i]=j;draw(i+1);},'quiz-answer');
+        option.setAttribute('aria-pressed',String(answers[i]===j));
+      });
+    }else{
+      const result=starterPlan(answers);
+      el('p',result.description,dialog,'quiz-highlight');
+      for(const [d,[name,ex]] of Object.entries(result.plan)){
+        const box=el('details',null,dialog,'section-gap');
+        el('summary',dayNames[d]+' · '+name,box);
+        el('p',planText(ex),box,'quiz-exercises');
+      }
+      el('p','Start light and learn each movement with a coach. Leave a few reps in reserve. Rest on unlisted days.',dialog,'muted');
+      el('h3','Suggested macro balance',dialog,'section-gap');
+      el('p',result.macros,dialog,'quiz-highlight');
+      el('p','Approximate shares of daily energy. '+result.note,dialog);
+      el('p','Saving replaces the workout program and keeps logged sets and nutrition goals unchanged.',dialog,'muted');
+      button('Save this split',dialog,()=>{
+        if(state!==original||stamp!==state.programAt){dialog.close();notify('Program changed. Reopen the builder to review it.');return;}
+        dialog.close();save(result.plan,{macros:result.macros,note:result.note});
+      },'primary section-gap');
+    }
+    if(i)button('Back',dialog,()=>draw(i-1),'subtle section-gap');
+    dialog.scrollTop=0;
+    if(dialog.open)title.focus();
+  }
+  draw(0);dialog.showModal();
+}
 function programEditor(stack){
   const c=card(stack,'Workout program');
+  button('Help me build a split',c,()=>splitQuiz(save),'primary section-gap');
+  if(state.splitGuide){
+    const guide=el('details',null,c,'section-gap');
+    el('summary','Suggested macro balance',guide);
+    el('p',state.splitGuide.macros,guide,'quiz-highlight');
+    el('p',state.splitGuide.note,guide,'muted');
+  }
   el('p','One exercise per line, such as “Flat bench: 1x2-4, 2x5-7”. Leave rest days empty.',c,'muted');
   const inputs=WEEK.map(d=>{
     const box=el('details',null,c,'section-gap');const title=el('summary',d+(P[d]?' · '+P[d][0]:' · Rest'),box);
@@ -1616,7 +1748,7 @@ function programEditor(stack){
     name.onchange=()=>{title.textContent=d+' · '+(name.value.trim()||(list.value.trim()?'Workout':'Rest'));};
     return {d,name,list};
   });
-  const save=plan=>{state.program=plan;state.programAt=Date.now();persist();render();notify('Program saved.');};
+  const save=(plan,guide=null)=>{state.splitGuide=guide;state.program=plan;state.programAt=Date.now();persist();render();notify('Program saved.');};
   button('Save program',c,()=>{
     try{
       const plan={};
@@ -1857,7 +1989,7 @@ window.workspace={
     location.reload();
     return true;
   },
-  export:()=>({photos:state.photos.filter(p=>p.driveId).map(({id,driveId,pose,date,name})=>({id,driveId,pose,date,name})),sessions:state.sessions,body:state.body,aiUse:state.aiUse||null,nutritionPlan:state.nutritionPlan||null,program:state.program||null,programAt:state.programAt||0}),
+  export:()=>({photos:state.photos.filter(p=>p.driveId).map(({id,driveId,pose,date,name})=>({id,driveId,pose,date,name})),sessions:state.sessions,body:state.body,aiUse:state.aiUse||null,nutritionPlan:state.nutritionPlan||null,program:state.program||null,splitGuide:state.splitGuide||null,programAt:state.programAt||0}),
   merge(remote){
     let changed=false;
     const take=(to,key,v)=>{if(v && (!to[key] || (v.at||0)>(to[key].at||0))){to[key]=v;changed=true;}};
@@ -1870,7 +2002,7 @@ window.workspace={
     const use=remote.aiUse;
     if(use?.day===localDate()&&use.count>photosUsed()){state.aiUse=use;changed=true;}
     if((remote.nutritionPlan?.at||0)>(state.nutritionPlan?.at||0)){state.nutritionPlan=remote.nutritionPlan;planDraft=null;changed=true;}
-    if((remote.programAt||0)>(state.programAt||0)){state.program=remote.program;state.programAt=remote.programAt;changed=true;}
+    if((remote.programAt||0)>(state.programAt||0)){state.program=remote.program;state.splitGuide=remote.splitGuide||null;state.programAt=remote.programAt;changed=true;}
     if(changed){captureCloudChanges();persistRaw(true);render();}
   }
 };
