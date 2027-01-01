@@ -83,7 +83,7 @@ function notify(text) {
   $('notice').textContent=text||'';
   if(text)noticeTimer=setTimeout(()=>{$('notice').textContent='';},5000);
 }
-// Time-limited confirmations always cancel when they expire.
+// Confirmations wait for an explicit response.
 function askConfirm(message) {
   if(activeConfirm)return Promise.resolve(false);
   const dialog=document.createElement('dialog');
@@ -92,12 +92,11 @@ function askConfirm(message) {
   const title=el('h2','Please confirm',dialog);title.id='confirm-title';
   const description=el('p',message,dialog);description.id='confirm-description';
   dialog.setAttribute('aria-labelledby',title.id);dialog.setAttribute('aria-describedby',description.id);
-  el('p','This window closes after 5 seconds.',dialog,'muted');
   const actions=el('div',null,dialog,'settings-actions');
   return new Promise(resolve=>{
-    let timer,done=false;
+    let done=false;
     function finish(answer) {
-      if(done)return;done=true;clearTimeout(timer);activeConfirm=null;
+      if(done)return;done=true;activeConfirm=null;
       if(dialog.open)dialog.close();dialog.remove();resolve(answer);
     }
     const cancel=button('Cancel',actions,()=>finish(false),'subtle');
@@ -105,7 +104,7 @@ function askConfirm(message) {
     dialog.addEventListener('cancel',e=>{e.preventDefault();finish(false);});
     dialog.addEventListener('close',()=>finish(false));
     activeConfirm=dialog;document.body.append(dialog);
-    try{dialog.showModal();cancel.focus();timer=setTimeout(()=>finish(false),5000);}
+    try{dialog.showModal();cancel.focus();}
     catch{finish(false);notify('Could not open the confirmation.');}
   });
 }
