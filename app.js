@@ -384,15 +384,30 @@ function foodPortion(values, grams) {
   return Object.values(portion).every(Number.isFinite) ? portion : null;
 }
 
+// Package labels per serving, converted to the same 100 g basis as database results.
+function packageMatches(term) {
+  const words = term.toLowerCase().match(/[a-z0-9]+/g) || [];
+  if (!words.length) return [];
+  return [
+    ['Ritz Original Crackers',16,80,1,10,4.5],
+    ['Pure Protein Chocolate Deluxe Bar',50,180,21,17,4.5],
+    ['RYSE Loaded Protein Powder Chocolate Cookie Blast',39.1,150,25,6,3]
+  ].filter(([name])=>words.every(word=>name.toLowerCase().includes(word)))
+    .map(([name,g,calories,protein,carbs,fat])=>({
+      name:name+' · '+g+' g serving',
+      values:{calories:calories*100/g,protein:protein*100/g,carbs:carbs*100/g,fat:fat*100/g}
+    }));
+}
+
 function foodSearch(parent, save) {
-  const query = field(parent,'Search USDA FoodData Central','search','');
-  query.placeholder = 'Chicken breast, rice, apple…';
+  const query = field(parent,'Search foods','search','');
+  query.placeholder = 'Ritz crackers, chicken breast, RYSE…';
   const raw = el('input',null,null);
-  raw.type = 'checkbox'; raw.checked = true;
+  raw.type = 'checkbox'; raw.checked = false;
   raw.style.width = 'auto';
-  el('label',' Raw weight (before cooking)',parent).prepend(raw);
+  el('label',' Raw ingredients only',parent).prepend(raw);
   const run = button('Search foods',parent,search,'section-gap');
-  const status = el('p','For dry foods like rice, uncheck raw and search for “dry” or “uncooked”.',parent,'muted');
+  const status = el('p','Search by food, brand or flavor. Match the label before logging.',parent,'muted');
   status.setAttribute('role','status');
   const results = el('div',null,parent);
   let version = 0;
@@ -409,39 +424,46 @@ function foodSearch(parent, save) {
     if (!term) { status.textContent = 'Enter a food name.'; return; }
     const id = version;
     run.disabled = true;
-    status.textContent = 'Searching USDA…';
+    status.textContent = 'Searching foods…';
     const params = new URLSearchParams({
       api_key:'DEMO_KEY', pageSize:'50',
       query: raw.checked ? term.replace(/\braw\b/gi,'').trim() + ' +raw' : term
     });
     if (raw.checked) params.set('dataType','SR Legacy');
+    const choices = raw.checked ? [] : packageMatches(term);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(),15000);
+    const timer = setTimeout(() => controller.abort(),choices.length ? 2500 : 15000);
     try {
-      const response = await fetch('https://api.nal.usda.gov/fdc/v1/foods/search?' + params,{signal:controller.signal});
-      if (id !== version) return;
-      if (response.status === 429) { status.textContent = 'USDA search limit reached. Try later or enter macros below.'; return; }
-      if (!response.ok) throw new Error();
-      const data = await response.json();
-      if (id !== version) return;
-      const choices = [];
-      for (const item of data.foods || []) {
-        if (!item.description || (raw.checked && !/\braw\b/i.test(item.description))) continue;
-        const values = usdaMacros(item);
-        if (!values) continue;
-        choices.push({values, name:[item.description,item.brandOwner].filter(Boolean).join(' · ')});
-        if (choices.length === 15) break;
+      let warning = '';
+      try {
+        const response = await fetch('https://api.nal.usda.gov/fdc/v1/foods/search?' + params,{signal:controller.signal});
+        if (id !== version) return;
+        if (response.status === 429) { throw new Error('limit'); }
+        if (!response.ok) throw new Error();
+        const data = await response.json();
+        if (id !== version) return;
+        for (const item of data.foods || []) {
+          if (!item.description || (raw.checked && !/\braw\b/i.test(item.description))) continue;
+          const values = usdaMacros(item);
+          if (!values) continue;
+          choices.push({values, name:[item.description,item.brandName || item.brandOwner].filter(Boolean).join(' · ')});
+          if (choices.length === 15) break;
+        }
+      } catch (error) {
+        if (id !== version) return;
+        warning = error.message === 'limit' ? 'Online search limit reached. ' : 'Online search unavailable. ';
+        if (!choices.length) { status.textContent = warning+'Try later or enter macros below.'; return; }
       }
       if (!choices.length) {
         status.textContent = 'No complete matches. Try another name or uncheck raw for other preparations.';
         return;
       }
-      status.textContent = 'Match the preparation to how you weighed the food.';
+      status.textContent = warning+'Check the preparation or package label.';
       const label = el('label','Food · kcal per 100 g',results);
       const select = el('select',null,label);
       select.style.maxWidth = '100%';
       choices.forEach(({name,values},i) => {
-        el('option',name+' · '+values.calories,select).value = String(i);
+        el('option',name+' · '+Math.round(values.calories),select).value = String(i);
       });
       const details = el('p','',results);
       const weight = field(results,raw.checked ? 'Raw weight (g)' : 'Weight as listed (g)','number','');
@@ -463,7 +485,7 @@ function foodSearch(parent, save) {
       select.onchange = weight.oninput = update;
       update();
     } catch {
-      if (id === version) status.textContent = 'USDA unavailable. Try again or enter macros below.';
+      if (id === version) status.textContent = 'Search unavailable. Try again or enter macros below.';
     } finally {
       clearTimeout(timer);
       if (id === version) run.disabled = false;
@@ -536,9 +558,7 @@ function body() {
   for(const [key,label] of [['calories','Calories'],['protein','Protein (g)'],['carbs','Carbs (g)'],['fat','Fat (g)']]) {
     const input=field(foodGrid,label,'number',photoMeal?Math.round(photoMeal[key]):'');input.min='0';input.step='any';meal[key]=input;
   }
-  cameraButton(food,'Take a food photo',estimatePhoto);
-  const snap=field(food,'Choose a photo for an estimate ('+(PHOTO_CAP-photosUsed())+' left today)','file','');snap.accept='image/*';
-  snap.onchange=()=>{if(snap.files[0])estimatePhoto(snap.files[0]);};
+  cameraButton(food,'Take a food photo ('+(PHOTO_CAP-photosUsed())+' left today)',estimatePhoto);
   button('Add to day’s total',food,()=>{
     const added=Object.entries(meal).filter(([,i])=>i.value!=='');
     if(!added.length||added.some(([,i])=>!(+i.value>=0&&Number.isFinite(+i.value)))){notify('Enter at least one positive number.');return;}
@@ -561,14 +581,12 @@ function body() {
   p.append(actions);
   const pose=el('select',null,el('label','Photo view',p));
   for(const name of ['Front','Side','Back']){const o=el('option',name,pose);o.value=name;}
-  const file=field(p,'Upload a progress photo','file','');file.accept='image/*';file.disabled=!googleConnected();
   const camera=cameraButton(p,'Take a progress photo',uploadProgress);
-  camera.disabled=file.disabled;
-  file.onchange=()=>uploadProgress(file.files[0]);
+  camera.disabled=!googleConnected();
   async function uploadProgress(selected){
-    if(!selected||file.disabled)return;
+    if(!selected||camera.disabled)return;
     const chosenPose=pose.value;
-    camera.disabled=file.disabled=true;pose.disabled=true;
+    camera.disabled=true;pose.disabled=true;
     try {
       await photoUser();
       if(!googleConnected()){notify('Connect Google Drive first.');return;}
@@ -581,7 +599,7 @@ function body() {
       const photo=await window.progressVault.upload(accessToken,blob,chosenPose,when);
       state.photos.push(photo);await persist();render();notify(photo.organizationPending?'Photo saved. Open the photo wall to finish organizing Drive files.':'Photo saved to Progress Photos in Google Drive.');
     } catch(e){notify(photoError(e));}
-    finally{file.value='';camera.disabled=file.disabled=!googleConnected();pose.disabled=false;}
+    finally{camera.disabled=!googleConnected();pose.disabled=false;}
   };
   if(state.photos.some(x=>!x.driveId) || legacyMigrationMessage) {
     el('p','Older photos move automatically after Google Drive is connected. Previous sheet syncs may still contain copies.',p,'muted');
