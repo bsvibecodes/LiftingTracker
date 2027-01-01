@@ -163,3 +163,5 @@
 
 .quiz-day > div:not([hidden]){margin:10px 0 16px}
 .quiz-day textarea{margin-top:8px;resize:vertical}
+
+button.is-saved:disabled{opacity:.58;background:var(--card2);border-color:var(--line);color:var(--ink);cursor:default;box-shadow:none}
