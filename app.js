@@ -187,12 +187,25 @@ function render() {
   nav(); $('view').replaceChildren();
   ({Train:train,Body:body,Progress:progress,History:historyPage,Settings:settings,Photos:photoWall}[page])();
 }
+const RDL='Romanian Deadlift';
+function pullType(name){
+  const key=String(name).toLowerCase().replace(/[^a-z]/g,'');
+  if(/^(?:barbell|bb)?(?:romanian(?:deadlift|dl)|rdl)s?$/.test(key))return RDL;
+  if(/^(?:conventional|barbell)?deadlifts?$/.test(key))return 'Deadlift';
+  return null;
+}
 function variantName(ex,s) {
+  const base=pullType(ex.n);
+  if(base){
+    const choice=s.variants['pull:'+ex.n];
+    return choice&&choice!==base?choice:ex.n;
+  }
   if(ex.n===flat) return s.variants.bench==='paused' ? pb : flat;
   if(ex.n===fs) return s.variants.squat==='back' ? 'Back squat' : fs;
   return ex.n;
 }
 function liftGroup(name) {
+  if(pullType(name))return pullType(name);
   if(name===flat || name===pb) return 'Bench';
   if(name==='Back squat' || name===fs || name==='Deadlift') return name;
   return name;
@@ -204,7 +217,7 @@ function allRecords() {
   }
   return records;
 }
-const hasTop = name => ['Bench',fs,'Back squat','Deadlift'].includes(liftGroup(name));
+const hasTop = name => ['Bench',fs,'Back squat','Deadlift',RDL].includes(liftGroup(name));
 function previous(name) {
   const group=liftGroup(name);
   return allRecords().filter(x=>liftGroup(x.n)===group && (group!=='Bench' || (x.paused===true)===(name===pb)))
@@ -254,6 +267,18 @@ function train() {
     const ranges=[...new Set(ex.s.map(t=>t.r))];
     el('p',ex.s.length+' sets · '+ranges.join(' then ')+' reps',title);
     if(ex.n===fl) el('p','Kelso shrugs are your finisher on each set.',c,'muted');
+    if(pullType(ex.n)){
+      const chips=el('div',null,c,'chips');
+      for(const value of ['Deadlift',RDL]){
+        const selected=pullType(name)===value;
+        const btn=button(value,chips,()=>{
+          s.variants['pull:'+ex.n]=value;
+          persist();render();
+        },selected?'selected':'');
+        btn.setAttribute('aria-pressed',String(selected));
+        btn.disabled=!selected&&plan.some(other=>other!==ex&&pullType(variantName(other,s))===value);
+      }
+    }
     if(ex.n===flat || ex.n===fs) {
       const choices=ex.n===flat ? [['touch','Touch and go'],['paused','Competition paused']] : [['front','Front squat'],['back','Back squat']];
       const chips=el('div',null,c,'chips');
@@ -1138,7 +1163,7 @@ async function loadSheetHistory(draw,quiet){
   }catch(e){tell('Could not read your sheet. '+e.message);}
 }
 
-let benchView=null;
+let benchView=null,deadliftView=null;
 function liftTrend(records,lift,paused){
   const by={};
   for(const x of records){
@@ -1155,29 +1180,34 @@ function progress() {
   const records=allRecords();
   for(const lift of LIFTS){
     const c=card(stack,lift);
-    const bench=lift==='Bench';
+    const bench=lift==='Bench',dead=lift==='Deadlift';
     const normal=liftTrend(records,lift,false);
-    const paused=bench?liftTrend(records,lift,true):[];
-    const switches=bench?el('div',null,c,'chips'):null;
+    const alternate=bench?liftTrend(records,lift,true):dead?liftTrend(records,RDL,false):[];
+    const switches=bench||dead?el('div',null,c,'chips'):null;
     const stats=el('div',null,c);
     const controls=[];
-    function draw(usePaused){
-      const points=usePaused?paused:normal;
+    function draw(useAlternate){
+      const points=useAlternate?alternate:normal;
       for(const [mode,btn] of controls){
-        btn.classList.toggle('selected',mode===usePaused);
-        btn.setAttribute('aria-pressed',String(mode===usePaused));
+        btn.classList.toggle('selected',mode===useAlternate);
+        btn.setAttribute('aria-pressed',String(mode===useAlternate));
       }
       stats.replaceChildren();
       el('div',points.length?Math.max(...points.map(p=>p.value))+' lb':'—',stats,'stat');
       el('p','Best estimated max',stats,'muted');
       chart(stats,points);
     }
-    if(bench){
-      for(const [mode,label] of [[false,'Touch and go'],[true,'Competition paused']]){
-        controls.push([mode,button(label,switches,()=>{benchView=mode;draw(mode);})]);
-      }
+    if(switches){
+      const labels=bench?['Touch and go','Competition paused']:['Deadlift',RDL];
+      labels.forEach((label,i)=>{
+        const mode=!!i;
+        controls.push([mode,button(label,switches,()=>{
+          if(bench)benchView=mode;else deadliftView=mode;
+          draw(mode);
+        })]);
+      });
     }
-    draw(bench&&(benchView??(!normal.length&&paused.length>0)));
+    draw(!!switches&&((bench?benchView:deadliftView)??(!normal.length&&alternate.length>0)));
   }
   progressPhotos(stack);
 }
@@ -1212,6 +1242,9 @@ function settings() {
   button('Connect Google Sheets',c,()=>connectGoogle(),'section-gap');
   loadGoogle().catch(()=>{});loadPicker().catch(()=>{});
   el('p',accessToken && Date.now()<tokenExpires?'Connected for this browser session.':'Not connected. No data is sent until you choose to sync.',c,'notice-inline');
+  if(state.settings.sheetId)button('Set up Romanian Deadlift',c,async()=>{
+    try{if(await ensureGoogle())await upgradeRDL(true);}catch(e){notify('Sheet update stopped. '+e.message);}
+  },'section-gap');
   button('Match my sheet layout',c,()=>openSheetMapping(c),'section-gap');
   if(state.settings.sheetMapping) el('p','Custom column mapping is saved on this device.',c,'muted');
   const cloud=card(stack,'Cross-device cloud sync');
@@ -1313,13 +1346,13 @@ const ACCESSORY_HEADER=['Date','Exercise','Weight','Reps','Sets','Notes'];
 const boldHeader=sheetId=>({repeatCell:{range:{sheetId,startRowIndex:0,endRowIndex:1},cell:{userEnteredFormat:{textFormat:{bold:true}}},fields:'userEnteredFormat.textFormat.bold'}});
 // Writes into the person's own layout: finds tabs and columns by their headers and only fills empty cells.
 const TAB_NAMES={Bench:['bench','benchpress','flatbench'],'Front Squat':['frontsquat','frontsquats'],'Back Squat':['backsquat','backsquats','squat','squats'],
-  Deadlift:['deadlift','deadlifts'],Accessories:['accessories','accessory','assistance'],Nutrition:['nutrition','diet','macros','bodyweight']};
+  Deadlift:['deadlift','deadlifts'],[RDL]:['romaniandeadlift','romaniandeadlifts','rdl','rdls'],Accessories:['accessories','accessory','assistance'],Nutrition:['nutrition','diet','macros','bodyweight']};
 const HEADER_NAMES={date:['date','sessiondate','day'],exercise:['exercise','exercisename','movement','lift'],weight:['weight','load','lbs','lb','kg','pounds','morningweight','bodyweight'],
   reps:['reps','rep','repetitions'],sets:['sets','set','setcount'],e1rm:['e1rm','1rm','estimated1rm','est1rm'],volume:['volume','tonnage'],top:['topset','top'],paused:['paused','pause'],
   notes:['notes','note','comments','comment'],calories:['calories','kcal','cals'],protein:['protein'],carbs:['carbs','carbohydrates'],fat:['fat','fats']};
 const cleanName=v=>String(v??'').toLowerCase().replace(/\(.*?\)/g,'').replace(/[^a-z0-9]/g,'');
 const blank=v=>v===undefined||v===null||v===''||v===false;
-const groupOf=name=>{const g=liftGroup(name);return g===fs?'Front Squat':g==='Back squat'?'Back Squat':g==='Bench'||g==='Deadlift'?g:'Accessories';};
+const groupOf=name=>{const g=liftGroup(name);return g===fs?'Front Squat':g==='Back squat'?'Back Squat':g==='Bench'||g==='Deadlift'||g===RDL?g:'Accessories';};
 const headerColumns=row=>Object.fromEntries(Object.entries(HEADER_NAMES).map(([f,names])=>[f,row.findIndex(h=>names.includes(cleanName(h)))]).filter(([,i])=>i>=0));
 function findHeader(grid,needed){
   for(let i=0;i<Math.min(grid.length,20);i++){const cols=headerColumns(grid[i]||[]);if(needed(cols))return {header:i,cols};}
@@ -1397,12 +1430,100 @@ function lastUsedRow({grid,header,cols},keys,skip){
   for(let i=header+1;i<grid.length;i++)if(used.some(c=>!blank(grid[i]?.[c])))last=i;
   return last;
 }
+// Move only recognized lift rows, keeping the rest of each source row intact.
+async function rdlPlan(book,explicit,needed){
+  const named=g=>[...book.tabs.keys()].find(t=>TAB_NAMES[g].includes(cleanName(t)));
+  const mapped=g=>state.settings.sheetMapping?.groups?.[g]?.tab;
+  const sourceTab=mapped('Accessories')||named('Accessories');
+  const targetTab=mapped(RDL)||named(RDL);
+  if(!sourceTab&&!explicit&&!needed)return null;
+  if(sourceTab&&!mapped('Accessories')&&!explicit&&!needed){
+    const grid=await book.grid(sourceTab);
+    if(!findHeader(grid,c=>['date','exercise','weight','reps'].every(k=>k in c)))return null;
+  }
+  const src=sourceTab?await locate(book,'Accessories'):null;
+  const matches=[];
+  if(src)for(let i=src.header+1;i<src.grid.length;i++){
+    if(pullType(src.grid[i]?.[src.cols.exercise])===RDL)matches.push(i);
+  }
+  if(!explicit&&!needed&&!matches.length)return null;
+  if(targetTab===sourceTab&&targetTab)throw Error('Map Romanian Deadlift to a separate tab first.');
+  if(targetTab&&!matches.length)return null;
+  const requests=[];
+  let dst,id;
+  if(targetTab){
+    dst=await locate(book,RDL);
+    id=book.tabs.get(dst.tab).sheetId;
+  }else{
+    id=Math.max(0,...[...book.tabs.values()].map(p=>p.sheetId))+1;
+    if(id>2147483647)throw Error('Choose a Romanian Deadlift tab in Settings.');
+    requests.push({addSheet:{properties:{sheetId:id,title:RDL,gridProperties:{rowCount:1000,columnCount:26,frozenRowCount:1}}}});
+    trackerLayout().addLift(requests,id,RDL);
+    requests.push(boldHeader(id));
+    dst={tab:RDL,header:0,grid:[['Date','Weight','Reps','Sets','','Volume','Top Set','Notes']],cols:{date:0,weight:1,reps:2,sets:3,top:6,notes:7}};
+  }
+  const skip=formulaColumns(dst);
+  const change=(sheetId,rowIndex,columnIndex,v)=>{
+    const cell=v==null||v===''?{}:{userEnteredValue:{[typeof v==='number'?'numberValue':typeof v==='boolean'?'boolValue':'stringValue']:v}};
+    requests.push({updateCells:{start:{sheetId,rowIndex,columnIndex},rows:[{values:[cell]}],fields:'userEnteredValue'}});
+  };
+  const capacity=book.tabs.get(dst.tab)?.gridProperties?.rowCount||1000;
+  let next=lastUsedRow(dst,Object.keys(dst.cols),skip)+1,moved=0,skipped=0;
+  const kg=p=>/kg/i.test(p.grid[p.header][p.cols.weight]);
+  for(const index of matches){
+    const row=src.grid[index],values={};
+    const fields=['date','exercise','weight','reps','sets','notes','top'].filter(f=>src.cols[f]!=null);
+    for(const f of fields)values[f]=row[src.cols[f]];
+    const invalid=fields.some(f=>String(values[f]??'').startsWith('=')||
+      (f!=='exercise'&&!blank(values[f])&&(dst.cols[f]==null||skip.has(dst.cols[f]))));
+    if(invalid||blank(values.date)||blank(values.weight)||blank(values.reps)||kg(src)!==kg(dst)){
+      skipped++;continue;
+    }
+    if(blank(values.sets))values.sets=1;
+    if(Number.isFinite(+values.weight)&&Number.isFinite(+values.reps)&&Number.isFinite(+values.sets)){
+      values.e1rm=estimate(+values.weight,+values.reps);
+      values.volume=+values.weight*+values.reps*+values.sets;
+    }
+    for(const [f,v] of Object.entries(values)){
+      const col=dst.cols[f];
+      if(col!=null&&!skip.has(col)&&v!=null&&v!=='')change(id,next,col,v);
+    }
+    for(const f of fields)if(row[src.cols[f]]!=null)change(book.tabs.get(src.tab).sheetId,index,src.cols[f],null);
+    next++;moved++;
+  }
+  if(next>capacity)requests.splice(targetTab?0:1,0,{appendDimension:{sheetId:id,dimension:'ROWS',length:next-capacity}});
+  return {requests,moved,skipped,sourceTab,targetTab,signature:JSON.stringify([src?.grid,dst.grid,requests])};
+}
+let movingRDL=false;
+async function upgradeRDL(explicit=false,needed=false){
+  if(movingRDL)throw Error('A sheet update is in progress.');
+  movingRDL=true;
+  try{
+    const sheet=state.settings.sheetId;
+    const plan=await rdlPlan(await openBook(),explicit,needed);
+    if(!plan){if(explicit)notify('Romanian Deadlift is ready. No accessory entries to move.');return;}
+    const warning=plan.skipped?' '+plan.skipped+' rows need manual review and will stay in Accessories.':'';
+    if(!plan.requests.length){notify('No rows moved.'+warning);return true;}
+    const message=(plan.targetTab?'':'Add a Romanian Deadlift tab? ')+(plan.moved?'Move '+plan.moved+' Romanian deadlift entries from “'+plan.sourceTab+'” to “'+(plan.targetTab||RDL)+'”?':'')+warning;
+    if(!await askConfirm(message))return false;
+    const check=await rdlPlan(await openBook(),explicit,needed);
+    if(sheet!==state.settings.sheetId||check?.signature!==plan.signature)throw Error('Sheet changed. Review the update again.');
+    // A single Sheets batch commits the destination and source changes together.
+    await sheetsAPI(':batchUpdate','POST',{requests:plan.requests});
+    notify('Romanian Deadlift ready. Moved '+plan.moved+' entries.'+warning);
+    return true;
+  }finally{movingRDL=false;}
+}
 async function syncSets() {
   if(!await ensureGoogle())return;
   const pending=[];
   for(const s of Object.values(state.sessions))for(const x of Object.values(s.sets))
     if(x.done && !x.synced)pending.push({x,date:s.date,group:groupOf(x.n)});
-  if(!pending.length){notify('There are no unsent sets.');return;}
+  try{
+    const upgraded=await upgradeRDL(false,pending.some(p=>p.group===RDL));
+    if(upgraded===false)return;
+    if(!pending.length){if(upgraded!==true)notify('There are no unsent sets.');return;}
+  }catch(e){notify('Sheet update stopped. '+e.message);return;}
   notify('Reading your sheet…');
   try {
     const where=await places([...new Set(pending.map(p=>p.group))]);
@@ -1773,7 +1894,7 @@ function loadPicker(){
 }
 const signedIn=async()=>(accessToken && Date.now()<tokenExpires) || await connectGoogle();
 function useSheet(id,name){
-  if(state.settings.sheetId!==id){state.cloud=null;state.sheetHistory={};sheetHistoryLoaded=false;}
+  if(state.settings.sheetId!==id){state.cloud=null;delete state.settings.sheetMapping;state.sheetHistory={};sheetHistoryLoaded=false;}
   state.settings={...state.settings,sheetId:id,sheetName:name,clientId:state.settings.clientId||DEFAULT_CLIENT_ID};
   persist();render();
 }
@@ -1814,7 +1935,7 @@ const mappingLabels = {
   top:'Top Set',paused:'Paused',notes:'Notes',exercise:'Exercise',calories:'Calories',
   protein:'Protein',carbs:'Carbs',fat:'Fat'
 };
-const mappingGroups = ['Bench','Front Squat','Back Squat','Deadlift','Accessories','Nutrition'];
+const mappingGroups = ['Bench','Front Squat','Back Squat','Deadlift',RDL,'Accessories','Nutrition'];
 const fieldsFor = group => mappingFields[group==='Nutrition'?'nutrition':group==='Accessories'?'accessory':'lift'].filter(f=>f!=='paused'||group==='Bench');
 const requiredFor = group => group==='Nutrition'?['date']:group==='Accessories'?['date','weight','reps','exercise']:['date','weight','reps'];
 function columnName(index) {
@@ -1907,10 +2028,7 @@ async function openSheetMapping(parent) {
   await loadMappingHeaders();
 }
 // Builds a blank copy of the Strength Tracker layout in a newly created spreadsheet.
-async function buildTemplate(){
-  const lifts=['Back Squat','Front Squat','Bench','Deadlift'];
-  const titles=['Dashboard',...lifts,'Nutrition','Accessories'];
-  const id=title=>titles.indexOf(title)+1;
+function trackerLayout(){
   const area=(sheetId,r0,r1,c0,c1)=>({sheetId,startRowIndex:r0,endRowIndex:r1,startColumnIndex:c0,endColumnIndex:c1});
   const cell=v=>v===''?{}:{userEnteredValue:String(v).startsWith('=')?{formulaValue:v}:{stringValue:v}};
   const write=(sheetId,rowIndex,columnIndex,rows)=>({updateCells:{start:{sheetId,rowIndex,columnIndex},rows:rows.map(r=>({values:r.map(cell)})),fields:'userEnteredValue'}});
@@ -1918,15 +2036,11 @@ async function buildTemplate(){
   const number=(range,pattern,type='NUMBER')=>format(range,{numberFormat:{type,pattern}},'numberFormat');
   const dates=(sheetId,col)=>number(area(sheetId,1,1000,col,col+1),'m/d/yy','DATE');
 
-  const meta=await sheetsAPI('?fields=sheets.properties');
-  const requests=titles.map((title,index)=>({addSheet:{properties:{sheetId:id(title),title,index,gridProperties:{rowCount:1000,columnCount:26,frozenRowCount:title==='Dashboard'?1:0}}}}));
-  for(const s of meta.sheets)requests.push({deleteSheet:{sheetId:s.properties.sheetId}});
-
+  function addLift(requests,s,tab){
   const e1rm='=ARRAYFORMULA(IF(B2:B="","",IF(B2:B="DELOAD","",IF(C2:C="","",IF(C2:C=0,"",IF(C2:C=1,B2:B,IF(C2:C<=10,B2:B*((1+C2:C/30)+(36/(37-C2:C))+C2:C^0.1)/3,IF(C2:C<=15,(100*B2:B)/(52.2+41.9*EXP(-0.055*C2:C)),""))))))))';
   const volume='=ARRAYFORMULA(IF(B2:B="","",IF(B2:B="DELOAD","",B2:B*C2:C*D2:D)))';
   const fill='=ARRAYFORMULA(IF(E2:E="","",SCAN("",A2:A,LAMBDA(p,c,IF(c="",p,c)))))';
-  for(const tab of lifts){
-    const s=id(tab), bench=tab==='Bench', end=bench?10:9;  // only Bench has a Paused column
+    const bench=tab==='Bench', end=bench?10:9;  // only Bench has a Paused column
     requests.push(
       write(s,0,0,[['Date','Weight','Reps','Sets','="e1RM: " & ROUND(MAX(E2:E))','Volume','Top Set',...(bench?['Paused']:[]),'Notes','Date']]),
       write(s,1,4,[[e1rm,volume]]), write(s,1,end-1,[[fill]]),
@@ -1941,6 +2055,18 @@ async function buildTemplate(){
       position:{overlayPosition:{anchorCell:{sheetId:s,rowIndex:0,columnIndex:end},widthPixels:641,heightPixels:396}}}}});
   }
 
+  return {addLift,write,number,area,dates};
+}
+async function buildTemplate(){
+  const lifts=['Back Squat','Front Squat','Bench','Deadlift',RDL];
+  const titles=['Dashboard',...lifts,'Nutrition','Accessories'];
+  const id=title=>titles.indexOf(title)+1;
+  const {addLift,write,number,area,dates}=trackerLayout();
+  const meta=await sheetsAPI('?fields=sheets.properties');
+  const requests=titles.map((title,index)=>({addSheet:{properties:{sheetId:id(title),title,index,gridProperties:{rowCount:1000,columnCount:26,frozenRowCount:title==='Dashboard'?1:0}}}}));
+  for(const s of meta.sheets)requests.push({deleteSheet:{sheetId:s.properties.sheetId}});
+
+  for(const tab of lifts)addLift(requests,id(tab),tab);
   const summary=tab=>{
     const t="'"+tab+"'!", col=c=>t+c+'2:'+c, tops=c=>'FILTER('+col(c)+','+col('G')+'=TRUE)';
     const best='MATCH(MAX('+tops('E')+'),'+tops('E')+',0)';
