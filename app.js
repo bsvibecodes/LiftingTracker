@@ -1946,8 +1946,8 @@ function starterPlan([frequency,equipment,goal,length,sports]){
     ['Leg press',flat,'Seated cable row',RDL,'Machine shoulder press','Lat pulldown','Hack squat','Seated hamstring curl','Incline machine press','Chest-supported row','Cable curl','Machine calf raise','Cable triceps extension','Leg extension','Cable lateral raise','Reverse pec deck','Pec deck','Machine hip thrust','Hammer curl','Overhead cable extension']:
     ['Goblet squat','Dumbbell floor press','One-arm dumbbell row','Dumbbell Romanian deadlift','Dumbbell shoulder press','Dumbbell pullover','Dumbbell reverse lunge','Dumbbell sumo squat','Close-grip dumbbell press','Bent-over dumbbell row','Dumbbell curl','Dumbbell calf raise','Dumbbell triceps extension','Dumbbell split squat','Dumbbell lateral raise','Dumbbell reverse fly','Dumbbell floor fly','Dumbbell hip thrust','Dumbbell hammer curl','Dumbbell kickback'];
   const layouts=[
-    [[0,'Full body A',[0,1,2,3,10,11]],[3,'Full body B',[6,4,5,17,12,9]]],
-    [[0,'Full body A',[0,1,2,3,10,11]],[2,'Full body B',[6,4,5,7,12,15]],[4,'Full body C',[3,8,9,0,14,10]]],
+    [[0,'Full Body A',[0,1,2,3,10,11]],[3,'Full Body B',[6,4,5,17,12,9]]],
+    [[0,'Full Body A',[0,1,2,3,10,11]],[2,'Full Body B',[6,4,5,7,12,15]],[4,'Full Body C',[3,8,9,0,14,10]]],
     [[0,'Upper A',[1,2,4,5,10,12]],[1,'Lower A',[0,3,7,11,13,17]],[3,'Upper B',[8,9,5,4,14,18]],[4,'Lower B',[6,17,13,11,3,7]]],
     [[0,'Push',[1,4,14,12,16,19]],[1,'Pull',[2,5,15,10,9,18]],[2,'Legs',[0,3,7,11,13,17]],[4,'Upper',[8,9,4,5,10,12]],[5,'Lower',[6,17,13,11,3,7]]]
   ];
@@ -1956,66 +1956,155 @@ function starterPlan([frequency,equipment,goal,length,sports]){
     const exercises=ids.slice(0,4+length).map((id,index)=>{
       const compound=[0,1,2,3,4,6,8,9,17].includes(id)||(equipment===0?id===5:[7,13].includes(id));
       const main=compound&&index<2;
-      const sets=length>0&&sports!==2&&(goal===1?index<3:main&&goal!==2)?3:2;
-      const reps=!compound?'10-15':goal===0?(main?'5-8':'8-10'):goal===1?'8-12':goal===3?'8-10':'10-12';
+      const sets=length>0&&sports!==2&&(goal===1||goal===2?index<3:main)?3:2;
+      const reps=!compound?'10-15':goal===0?(main?'5-8':'8-10'):goal===3?'8-10':'8-12';
       return {n:moves[id],s:Array.from({length:sets},()=>({w:null,r:reps}))};
     });
     plan[WEEK[dayIndex]]=[title,exercises];
   }
-  const carbs=sports===2?55:sports===1||goal===2||count>=4?50:45;
-  const protein=goal===2?15:20;
+  const carbs=sports===2?55:sports===1||count>=4?50:45;
+  const protein=20;
   const fat=100-carbs-protein;
-  const note=goal===3?'Keep strength training consistent and fuel your workouts with regular meals. For individual weight goals, talk with a sports dietitian.':
-    sports===2?'Include a carb-rich snack between training sessions and protein with your next meal.':
-    goal===2?'Include carbs before activity and a mix of carbs and protein afterward.':'Spread protein across meals and include carbs around training.';
   const macros=carbs+'% carbs · '+protein+'% protein · '+fat+'% fat';
-  const description=count===5?'Push / pull / legs / upper / lower · 5 days':count===4?'Upper / lower · 4 days':'Full body · '+count+' days';
-  return {plan,macros,note,description};
+  const description=count===5?'Push/Pull/Legs/Upper/Lower · 5 days':count===4?'Upper/Lower · 4 days':'Full Body · '+count+' days';
+  return {plan,macros,description};
 }
 function splitQuiz(save){
   const questions=[
     ['How many days can you lift each week?',['2 days','3 days','4 days','5 days']],
     ['What equipment do you have?',['Full gym','Dumbbells']],
-    ['What is your main goal?',['Build strength','Build muscle','General fitness','Lose fat']],
+    ['What is your main goal?',['Build strength','Build muscle','Bulk up','Lose fat']],
     ['How long can you train?',['About 30 minutes','About 45 minutes','An hour or more']],
-    ['How often do you play sports or do cardio?',['Rarely','1–3 days a week','4 or more days a week']]
+    ['How often do you play sports or do cardio?',['Rarely','1–3 days a week','4 or more days a week']],
+    ['What are your current measurements?'],
+    ['How active are you overall?'],
+    ['What weight are you aiming for?']
   ];
   const dialog=el('dialog',null,document.body,'confirm-dialog split-quiz');
   dialog.setAttribute('aria-labelledby','split-title');
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});
   const answers=[];
-  const original=state,stamp=state.programAt;
+  const original=state,stamp=state.programAt,nutritionStamp=state.nutritionPlan?.at;
+  const draft=newDraft(),week=weekStats(),averaged=week.days>=AVERAGE_FROM;
+  if(averaged||!draft.weight)draft.weight=week.weight;
+  const explanations=[
+    'Practice heavier compound lifts for fewer reps to improve how much you can lift.',
+    'Use moderate rep ranges and extra sets to build muscle size.',
+    'Pair muscle-building workouts with a calorie surplus to gain weight gradually.',
+    'Keep lifting to maintain muscle while working toward a lower weight.'
+  ];
   function draw(i){
     dialog.replaceChildren();
-    const review=i===questions.length;
+    const mode=answers[2]===2?'bulk':answers[2]===3?'cut':null;
+    const count=mode?questions.length:5,review=i===count;
+    if(mode)draft.mode=mode;
     const top=el('div',null,dialog,'quiz-head');
-    el('span',review?'YOUR PLAN':'QUESTION '+(i+1)+' OF '+questions.length,top,'eyebrow');
+    el('span',review?'YOUR PLAN':i<=2?'WORKOUT · '+(i+1)+' OF 5':'QUESTION '+(i+1)+' OF '+count,top,'eyebrow');
     button('Cancel',top,()=>dialog.close(),'subtle');
     const title=el('h2',review?'Your weekly split':questions[i][0],dialog);
     title.id='split-title';title.tabIndex=-1;
-    if(!review){
-      if(i===2)el('p','Strength emphasizes lifting heavier weights for fewer reps. Building muscle emphasizes muscle size with more moderate reps and sets. Both develop strength and size.',dialog,'muted');
+    function next(validate){
+      const error=el('p','',dialog,'muted');
+      error.setAttribute('role','alert');
+      return button('Next',dialog,()=>{
+        const message=validate?.();
+        if(message){error.textContent=message;return;}
+        draw(i+1);
+      },'primary section-gap');
+    }
+    function number(parent,label,obj,key,step='any'){
+      const input=field(parent,label,'number',obj[key]??'');
+      input.min=step==='1'?'1':'0.1';input.step=step;
+      input.required=true;input.inputMode=step==='1'?'numeric':'decimal';
+      input.oninput=()=>{obj[key]=input.value;if(obj===draft&&key!=='weight')delete draft.maintenance;};
+      return input;
+    }
+    if(review){
+      const result=starterPlan(answers);
+      el('p',result.description,dialog,'quiz-highlight');
+      for(const [d,[name,ex]] of Object.entries(result.plan)){
+        const row=el('div',null,dialog,'quiz-day');
+        const toggle=button(dayNames[d]+' · '+name,row,()=>{
+          detail.hidden=!detail.hidden;
+          toggle.setAttribute('aria-expanded',String(!detail.hidden));
+        },'quiz-answer');
+        const detail=el('p',planText(ex),row,'quiz-exercises');
+        detail.id='quiz-'+d;detail.hidden=true;
+        toggle.setAttribute('aria-controls',detail.id);toggle.setAttribute('aria-expanded','false');
+      }
+      const summary=el('div',null,dialog,'quiz-nutrition');
+      if(mode){
+        const r=planResult(draft);
+        if(r.error){draw(7);return;}
+        const m=r.macros;
+        el('strong',r.calories+' kcal/day',summary);
+        el('p',m.protein+' g protein · '+m.carbs+' g carbs · '+m.fat+' g fat',summary);
+        el('small',draft.weight+' → '+draft.goal[mode]+' lb · '+r.weeks+' weeks',summary);
+      }else{
+        el('strong','Suggested macro balance',summary);
+        el('p',result.macros,summary);
+      }
+      el('p','Learn each movement first. Once your form is consistent, aim for one rep in reserve (RIR) on compound lifts. On the last set of a stable isolation exercise, you can stop at technical failure, when another clean rep is no longer possible.',dialog,'muted');
+      button(mode?'Save split and nutrition goals':'Save this split',dialog,()=>{
+        if(state!==original||stamp!==state.programAt||(mode&&nutritionStamp!==state.nutritionPlan?.at)){
+          dialog.close();notify('Your plan changed. Reopen the builder to review it.');return;
+        }
+        dialog.close();
+        save(result.plan,mode?null:{macros:result.macros},mode?draft:null);
+      },'primary section-gap');
+    }else if(i===5){
+      const grid=el('div',null,dialog,'field-grid section-gap');
+      const weight=number(grid,averaged?'7-day average (lb)':'Current weight (lb)',draft,'weight');
+      weight.readOnly=averaged;
+      const height=number(grid,'Height (inches)',draft,'height');
+      const age=number(grid,'Age',draft,'age','1');
+      const sex=el('select',null,el('label','Sex',grid));
+      for(const [v,t] of [['','Choose…'],['male','Male'],['female','Female']])el('option',t,sex).value=v;
+      sex.value=draft.sex;sex.required=true;
+      sex.onchange=()=>{draft.sex=sex.value;delete draft.maintenance;};
+      next(()=>[weight,height,age,sex].every(f=>f.checkValidity())?'':'Complete all four fields with valid values.');
+    }else if(i===6){
+      const choices=[];
+      for(const [key,activity] of Object.entries(Planner.ACTIVITY)){
+        const option=button(activity.label,dialog,()=>{
+          if(key!==draft.activity)delete draft.maintenance;
+          draft.activity=key;
+          for(const [k,b] of choices)b.setAttribute('aria-pressed',String(k===key));
+          proceed.disabled=false;
+        },'quiz-answer');
+        choices.push([key,option]);option.setAttribute('aria-pressed',String(draft.activity===key));
+      }
+      const proceed=next();proceed.disabled=!Planner.ACTIVITY[draft.activity];
+    }else if(i===7){
+      el('p',(mode==='bulk'?'Bulk up':'Lose fat')+' · Starting at '+draft.weight+' lb',dialog,'muted');
+      const grid=el('div',null,dialog,'field-grid section-gap');
+      const target=number(grid,'Goal weight (lb)',draft.goal,mode);
+      const weeks=number(grid,'Time (weeks)',draft.weeks,mode,'1');
+      next(()=>{
+        if(!target.checkValidity()||!weeks.checkValidity())return 'Enter a goal weight and a whole number of weeks.';
+        const r=planResult(draft);
+        if(r.error)return r.error;
+        if(r.weeks!==+draft.weeks[mode])return 'Choose at least '+r.weeks+' weeks for this goal or adjust your target.';
+        if(r.weeks>Math.max(104,r.minWeeks))return 'Choose a shorter timeframe or an intermediate goal.';
+        draft.weeks[mode]=r.weeks;
+      });
+    }else if(i===2){
+      const options=questions[i][1].map((label,j)=>{
+        const option=button(label,dialog,()=>{
+          answers[i]=j;
+          options.forEach((b,k)=>b.setAttribute('aria-pressed',String(k===j)));
+          hint.textContent=explanations[j];proceed.disabled=false;
+        },'quiz-answer');
+        option.setAttribute('aria-pressed',String(answers[i]===j));return option;
+      });
+      const hint=el('p',explanations[answers[i]]||'',dialog,'muted');
+      hint.setAttribute('aria-live','polite');
+      const proceed=next();proceed.disabled=answers[i]===undefined;
+    }else{
       questions[i][1].forEach((label,j)=>{
         const option=button(label,dialog,()=>{answers[i]=j;draw(i+1);},'quiz-answer');
         option.setAttribute('aria-pressed',String(answers[i]===j));
       });
-    }else{
-      const result=starterPlan(answers);
-      el('p',result.description,dialog,'quiz-highlight');
-      for(const [d,[name,ex]] of Object.entries(result.plan)){
-        const box=el('details',null,dialog,'section-gap');
-        el('summary',dayNames[d]+' · '+name,box);
-        el('p',planText(ex),box,'quiz-exercises');
-      }
-      el('p','Learn each movement first. Once your form is consistent, aim for one rep in reserve (RIR) on compound lifts. On the last set of a stable isolation exercise, you can stop at technical failure, when another clean rep is no longer possible.',dialog,'muted');
-      el('h3','Suggested macro balance',dialog,'section-gap');
-      el('p',result.macros,dialog,'quiz-highlight');
-      el('p','Approximate shares of daily energy. '+result.note,dialog);
-      el('p','Saving replaces the workout program and keeps logged sets and nutrition goals unchanged.',dialog,'muted');
-      button('Save this split',dialog,()=>{
-        if(state!==original||stamp!==state.programAt){dialog.close();notify('Program changed. Reopen the builder to review it.');return;}
-        dialog.close();save(result.plan,{macros:result.macros,note:result.note});
-      },'primary section-gap');
     }
     if(i)button('Back',dialog,()=>draw(i-1),'subtle section-gap');
     dialog.scrollTop=0;
@@ -2030,7 +2119,7 @@ function programEditor(stack){
     const guide=el('details',null,c,'section-gap');
     el('summary','Suggested macro balance',guide);
     el('p',state.splitGuide.macros,guide,'quiz-highlight');
-    el('p',state.splitGuide.note,guide,'muted');
+
   }
   el('p','One exercise per line, such as “Flat bench: 1x2-4, 2x5-7”. Leave rest days empty.',c,'muted');
   const inputs=WEEK.map(d=>{
@@ -2042,7 +2131,14 @@ function programEditor(stack){
     name.onchange=()=>{title.textContent=d+' · '+(name.value.trim()||(list.value.trim()?'Workout':'Rest'));};
     return {d,name,list};
   });
-  const save=(plan,guide=null)=>{state.splitGuide=guide;state.program=plan;state.programAt=Date.now();persist();render();notify('Program saved.');};
+  const save=(plan,guide=null,nutrition=null)=>{
+    state.splitGuide=guide;state.program=plan;state.programAt=Date.now();
+    if(nutrition){
+      state.nutritionPlan={...structuredClone(nutrition),setOn:localDate(),at:state.programAt};
+      planDraft=null;
+    }
+    persist();render();notify(nutrition?'Split and nutrition goals saved.':'Program saved.');
+  };
   button('Save program',c,()=>{
     try{
       const plan={};
