@@ -402,113 +402,166 @@ function foodPortion(values, grams) {
   return Object.values(portion).every(Number.isFinite) ? portion : null;
 }
 
-// Package labels per serving, converted to the same 100 g basis as database results.
-function packageMatches(term) {
-  const words = term.toLowerCase().match(/[a-z0-9]+/g) || [];
-  if (!words.length) return [];
-  return [
-    ['Ritz Original Crackers',16,80,1,10,4.5],
-    ['Pure Protein Chocolate Deluxe Bar',50,180,21,17,4.5],
-    ['RYSE Loaded Protein Powder Chocolate Cookie Blast',39.1,150,25,6,3]
-  ].filter(([name])=>words.every(word=>name.toLowerCase().includes(word)))
-    .map(([name,g,calories,protein,carbs,fat])=>({
-      name:name+' · '+g+' g serving',
-      values:{calories:calories*100/g,protein:protein*100/g,carbs:carbs*100/g,fat:fat*100/g}
-    }));
+// Keep recently fetched products available for instant filtering during this session.
+const foodCache=new Map();
+function foodWords(s){
+  return s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f'’]/g,'').match(/[a-z0-9]+/g)||[];
 }
-
-function foodSearch(parent, save) {
-  const query = field(parent,'Search foods','search','');
-  query.placeholder = 'Ritz crackers, chicken breast, RYSE…';
-  const raw = el('input',null,null);
-  raw.type = 'checkbox'; raw.checked = false;
-  raw.style.width = 'auto';
+function foodRows(data,source){
+  const rows=[];
+  for(const item of (source==='USDA'?data.foods:data.products)||[]){
+    const n=item.nutriments||{};
+    const values=source==='USDA'?usdaMacros(item):{
+      calories:n['energy-kcal_100g']??(n['energy-kj_100g']/4.184),
+      protein:n.proteins_100g,carbs:n.carbohydrates_100g,fat:n.fat_100g
+    };
+    if(!values||!Object.values(values).every(v=>Number.isFinite(v)&&v>=0))continue;
+    const title=item.description||item.product_name_en||item.product_name;
+    if(!title)continue;
+    const brand=item.brandName||item.brandOwner||item.brands;
+    const name=[title,brand].filter(Boolean).join(' · ');
+    rows.push({name,values,source,words:foodWords(name)});
+  }
+  return rows;
+}
+function rankFoods(rows,words,raw){
+  const unique=new Map();
+  for(const row of rows){
+    if(raw&&(row.source!=='USDA'||!row.words.includes('raw')))continue;
+    const hits=words.map(w=>row.words.some(x=>x===w)?3:row.words.some(x=>x.startsWith(w))?2:0);
+    if(!hits.some(Boolean))continue;
+    const key=row.words.join(' ')+JSON.stringify(Object.values(row.values).map(Math.round));
+    const score=hits.reduce((a,b)=>a+b,0)+(hits.every(Boolean)?20:0)
+      +(row.words.join(' ').includes(words.join(' '))?5:0);
+    if(!unique.has(key))unique.set(key,{...row,score});
+  }
+  return [...unique.values()].sort((a,b)=>b.score-a.score||a.name.length-b.name.length);
+}
+function foodSearch(parent,save){
+  const box=el('div',null,parent,'food-search');
+  const query=field(box,'Search foods','search','');
+  query.autocomplete='off';
+  const list=el('div',null,box,'food-list');
+  list.id='food-options';list.hidden=true;
+  list.setAttribute('role','listbox');
+  list.setAttribute('aria-label','Food matches');
+  for(const [key,value] of Object.entries({role:'combobox','aria-autocomplete':'list','aria-controls':list.id,'aria-expanded':'false'}))query.setAttribute(key,value);
+  const raw=el('input',null,null);
+  raw.type='checkbox';raw.style.width='auto';
   el('label',' Raw ingredients only',parent).prepend(raw);
-  const run = button('Search foods',parent,search,'section-gap');
-  const status = el('p','Search by food, brand or flavor. Match the label before logging.',parent,'muted');
+  const status=el('div','',parent,'muted');
   status.setAttribute('role','status');
-  const results = el('div',null,parent);
-  let version = 0;
-  function reset() {
-    version++; results.replaceChildren(); status.textContent = ''; run.disabled = false;
+  const results=el('div',null,parent);
+  let timer,request,version=0,items=[],active=-1,selected=false;
+  function close(){
+    active=-1;list.hidden=true;
+    query.setAttribute('aria-expanded','false');
+    query.removeAttribute('aria-activedescendant');
+    for(const node of list.children)node.setAttribute('aria-selected','false');
   }
-  query.oninput = raw.onchange = reset;
-  query.onkeydown = event => {
-    if (event.key === 'Enter') { event.preventDefault(); if (!run.disabled) search(); }
-  };
-  async function search() {
-    reset();
-    const term = query.value.trim();
-    if (!term) { status.textContent = 'Enter a food name.'; return; }
-    const id = version;
-    run.disabled = true;
-    status.textContent = 'Searching foods…';
-    const params = new URLSearchParams({
-      api_key:'DEMO_KEY', pageSize:'50',
-      query: raw.checked ? term.replace(/\braw\b/gi,'').trim() + ' +raw' : term
-    });
-    if (raw.checked) params.set('dataType','SR Legacy');
-    const choices = raw.checked ? [] : packageMatches(term);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(),choices.length ? 2500 : 15000);
-    try {
-      let warning = '';
-      try {
-        const response = await fetch('https://api.nal.usda.gov/fdc/v1/foods/search?' + params,{signal:controller.signal});
-        if (id !== version) return;
-        if (response.status === 429) { throw new Error('limit'); }
-        if (!response.ok) throw new Error();
-        const data = await response.json();
-        if (id !== version) return;
-        for (const item of data.foods || []) {
-          if (!item.description || (raw.checked && !/\braw\b/i.test(item.description))) continue;
-          const values = usdaMacros(item);
-          if (!values) continue;
-          choices.push({values, name:[item.description,item.brandName || item.brandOwner].filter(Boolean).join(' · ')});
-          if (choices.length === 15) break;
-        }
-      } catch (error) {
-        if (id !== version) return;
-        warning = error.message === 'limit' ? 'Online search limit reached. ' : 'Online search unavailable. ';
-        if (!choices.length) { status.textContent = warning+'Try later or enter macros below.'; return; }
-      }
-      if (!choices.length) {
-        status.textContent = 'No complete matches. Try another name or uncheck raw for other preparations.';
-        return;
-      }
-      status.textContent = warning+'Check the preparation or package label.';
-      const label = el('label','Food · kcal per 100 g',results);
-      const select = el('select',null,label);
-      select.style.maxWidth = '100%';
-      choices.forEach(({name,values},i) => {
-        el('option',name+' · '+Math.round(values.calories),select).value = String(i);
-      });
-      const details = el('p','',results);
-      const weight = field(results,raw.checked ? 'Raw weight (g)' : 'Weight as listed (g)','number','');
-      weight.step = 'any'; weight.min = '0'; weight.inputMode = 'decimal';
-      const preview = el('p','',results,'muted');
-      preview.setAttribute('role','status');
-      const add = button('Log weighed food',results,() => {
-        const portion = update();
-        if (portion && id === version) { add.disabled = true; save(portion); }
-      },'primary');
-      function update() {
-        const choice = choices[select.value];
-        details.textContent = choice.name;
-        const p = foodPortion(choice.values,Number(weight.value));
-        add.disabled = !p;
-        preview.textContent = p ? p.calories+' kcal · '+p.protein+' g protein · '+p.carbs+' g carbs · '+p.fat+' g fat' : 'Enter a weight greater than zero.';
-        return p;
-      }
-      select.onchange = weight.oninput = update;
-      update();
-    } catch {
-      if (id === version) status.textContent = 'Search unavailable. Try again or enter macros below.';
-    } finally {
-      clearTimeout(timer);
-      if (id === version) run.disabled = false;
+  function cancel(){
+    version++;clearTimeout(timer);request?.abort();close();
+  }
+  function choose(choice){
+    cancel();selected=true;items=[];query.value=choice.name;
+    status.textContent='';results.replaceChildren();
+    const weight=field(results,raw.checked?'Raw weight (g)':'Weight (g)','number','');
+    weight.step='any';weight.min='0';weight.inputMode='decimal';
+    const preview=el('p','',results,'muted');
+    preview.setAttribute('role','status');
+    const add=button('Log weighed food',results,()=>{
+      const portion=update();
+      if(selected&&portion){selected=false;add.disabled=true;save(portion);}
+    },'primary');
+    function update(){
+      const p=foodPortion(choice.values,Number(weight.value));
+      add.disabled=!p;
+      preview.textContent=p?p.calories+' kcal · '+p.protein+' g protein · '+p.carbs+' g carbs · '+p.fat+' g fat':'';
+      return p;
     }
+    weight.oninput=update;update();weight.focus();
   }
+  function show(rows){
+    const prev=items[active];
+    close();list.replaceChildren();items=rows.slice(0,30);
+    if(!items.length||document.activeElement!==query)return;
+    list.hidden=false;query.setAttribute('aria-expanded','true');
+    items.forEach((row,i)=>{
+      const option=el('div',null,list,'food-option');
+      option.id='food-choice-'+i;option.setAttribute('role','option');
+      el('strong',row.name,option);
+      el('small',Math.round(row.values.calories)+' kcal / 100 g · '+row.source,option);
+      option.onmousedown=e=>e.preventDefault();
+      option.onclick=()=>choose(row);
+    });
+    if(prev)highlight(items.findIndex(x=>x.values===prev.values));
+  }
+  function highlight(i){
+    if(i<0)return;
+    active=i;
+    Array.from(list.children).forEach((node,index)=>node.setAttribute('aria-selected',String(index===i)));
+    const current=list.children[i];
+    query.setAttribute('aria-activedescendant',current.id);
+    current.scrollIntoView({block:'nearest'});
+  }
+  function search(immediate=false){
+    cancel();selected=false;items=[];results.replaceChildren();status.textContent='';
+    const words=foodWords(query.value),term=words.join(' ');
+    if(term.length<2)return;
+    const id=version,onlyRaw=raw.checked;
+    const key=Number(onlyRaw)+'_'+term;
+    const cached=foodCache.get(key);
+    if(cached){show(rankFoods(cached,words,onlyRaw));return;}
+    const local=rankFoods([...foodCache.values()].flat(),words,onlyRaw).filter(x=>x.score>=20);
+    show(local);
+    timer=setTimeout(async()=>{
+      if(id!==version||!query.isConnected)return;
+      const ctrl=request=new AbortController();
+      const deadline=setTimeout(()=>ctrl.abort(),9000);
+      const params=new URLSearchParams({api_key:'DEMO_KEY',pageSize:'100',
+        query:words.map((word,i)=>'+'+word+(i===words.length-1?'*':'')).join(' ')});
+      if(onlyRaw){params.set('dataType','SR Legacy');params.set('query',params.get('query')+' +raw');}
+      const sources=[['USDA','https://api.nal.usda.gov/fdc/v1/foods/search?'+params]];
+      if(!onlyRaw)sources.push(['Open Food Facts','https://world.openfoodfacts.org/cgi/search.pl?'+new URLSearchParams({
+        search_terms:term,search_simple:'1',action:'process',json:'1',page_size:'50',
+        fields:'product_name,product_name_en,brands,nutriments'
+      })]);
+      const found=[];let ok=0;
+      if(!local.length)status.textContent='Searching…';
+      await Promise.all(sources.map(async([source,url])=>{
+        try{
+          const response=await fetch(url,{signal:ctrl.signal,referrerPolicy:'no-referrer'});
+          if(!response.ok)return;
+          const rows=foodRows(await response.json(),source);
+          if(id!==version||!query.isConnected)return;
+          ok++;found.push(...rows);
+          if(found.length){status.textContent='';show(rankFoods([...found,...local],words,onlyRaw));}
+        }catch{}
+      }));
+      clearTimeout(deadline);
+      if(id!==version||!query.isConnected)return;
+      if(found.length&&ok===sources.length){
+        foodCache.set(key,found);
+        if(foodCache.size>40)foodCache.delete(foodCache.keys().next().value);
+      }
+      status.textContent=items.length?'':ok===sources.length?'No matches. Try a shorter name.':'Search limited. Try again later or enter macros below.';
+    },immediate?0:550);
+  }
+  query.oninput=()=>search();
+  raw.onchange=()=>{query.focus();search();};
+  query.onfocus=()=>{if(selected)query.select();else if(items.length)show(items);};
+  query.onblur=()=>setTimeout(()=>{if(document.activeElement!==query)close();},180);
+  query.onkeydown=e=>{
+    if(e.key==='Escape'){e.preventDefault();cancel();status.textContent='';return;}
+    if(e.key==='Enter'){
+      e.preventDefault();
+      if(!list.hidden&&active>=0)choose(items[active]);else if(!selected)search(true);
+    }
+    if(items.length&&['ArrowDown','ArrowUp'].includes(e.key)){
+      e.preventDefault();if(list.hidden)show(items);
+      highlight(e.key==='ArrowDown'?(active+1)%items.length:active<=0?items.length-1:active-1);
+    }
+  };
 }
 
 function cameraButton(parent, label, onPick) {
