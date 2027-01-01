@@ -812,6 +812,31 @@ async function openMealCamera(job){
     info.textContent='Camera preview unavailable. Use your phone camera instead.';
   }
 }
+async function saveForm(btn,target,changes,message){
+  const previous=Object.keys(changes).map(k=>[k,target[k]]);
+  const owner=state;
+  Object.assign(target,changes);
+  btn.disabled=true;btn.textContent='Saving…';
+  try{await persist();}
+  catch{
+    for(const [k,v] of previous)if(target[k]===changes[k]){
+      if(v===undefined)delete target[k];else target[k]=v;
+    }
+    btn.disabled=false;btn.textContent=btn.dataset.action;
+    notify('Could not save. Check device storage and try again.');
+    return;
+  }
+  if(state!==owner)return;
+  if(changes.nutritionPlan)planDraft=null;
+  render();notify(message);
+}
+function savedButton(btn,saved,valid=true){
+  btn.dataset.action??=btn.textContent;
+  btn.disabled=saved||!valid;
+  btn.classList.toggle('is-saved',saved);
+  btn.textContent=saved?'✓ Saved':btn.dataset.action;
+  btn.setAttribute('aria-label',saved?btn.dataset.action+' — saved':btn.dataset.action);
+}
 function body() {
   const when=bodyDate||localDate();
   hero('DAILY LOG','Body','Keep optional daily notes and measurements on this device.');
@@ -831,12 +856,20 @@ function body() {
       input.setAttribute('aria-label',label+', daily goal '+goals[key]);
     }
   }
-  button('Save daily entry',c,()=>{
+  const saveEntry=button('Save daily entry',c,()=>{
     if(Object.values(fields).some(i=>i.value!=='' && (+i.value<0 || !Number.isFinite(+i.value)))){notify('Enter valid positive values.');return;}
-    state.body[when]=Object.fromEntries(Object.entries(fields).filter(([,i])=>i.value!=='').map(([k,i])=>[k,+i.value]));
-    state.body[when].at=Date.now();
-    persist();render();notify('Daily entry saved on this device.');
+    const entry=Object.fromEntries(Object.entries(fields).filter(([,i])=>i.value!=='').map(([k,i])=>[k,+i.value]));
+    entry.at=Date.now();
+    return saveForm(saveEntry,state.body,{[when]:entry},'Daily entry saved on this device.');
   },'primary section-gap');
+  const updateEntry=()=>{
+    const pairs=Object.entries(fields);
+    const valid=pairs.every(([,i])=>i.validity.valid);
+    const same=pairs.every(([k,i])=>i.value===''?data[k]==null||data[k]==='':data[k]!=null&&data[k]!==''&&+i.value===+data[k]);
+    savedButton(saveEntry,valid&&same&&!!state.body[when],valid&&!same);
+  };
+  for(const input of Object.values(fields))input.addEventListener('input',updateEntry);
+  updateEntry();
   const send = button('Send entry to Nutrition sheet',c,async()=>{
     send.disabled=true; status.textContent='Sending to Nutrition sheet…';
     try { await syncBody(status); } finally { send.disabled=false; }
@@ -1203,10 +1236,30 @@ function maintenancePanel(box,d,user,draw){
     draw();notify(kept?'Kept your current number.':'Maintenance updated.');
   }
 }
+// Compare editable choices and calculated targets, ignoring timestamps and numeric formatting.
+function goalKey(d){
+  if(d?.v!==2)return '';
+  const r=planResult(d),m=r.macros;
+  const choices=['cut','bulk'].map(mode=>{
+    const target=+d.goal[mode];
+    const limit=target>0&&Planner.ACTIVITY[d.activity]?Planner.weekLimits(mode,planUser(d),target):null;
+    const min=limit?.min||1;
+    return [target,Math.min(Math.max(104,min),Math.max(min,Math.round(d.weeks[mode])||min))];
+  });
+  return JSON.stringify([d.mode,+d.weight,+d.height,+d.age,d.sex,d.activity,d.maintenance?.value,choices,r.calories,m?.protein,m?.carbs,m?.fat]);
+}
 function planCard(stack){
   const c=card(stack,'Calorie and macro plan');
   const box=el('div',null,c);
   planDraft ||= newDraft();
+  // Keep the button mounted when a number field blurs and redraws the planner.
+  const goalButton=button('Set as my daily goals',c,()=>{
+    const d=planDraft;
+    if(!d||planResult(d).error||goalKey(d)===goalKey(state.nutritionPlan))return;
+    const nutritionPlan={...structuredClone(d),setOn:localDate(),at:Date.now()};
+    return saveForm(goalButton,state,{nutritionPlan},'Daily goals saved.');
+  },'primary wide section-gap');
+  el('p','Estimates only, not medical advice. Don’t use this planner if you are pregnant, have a medical condition or have had an eating disorder.',c,'muted section-gap');
   const draw=()=>{
     const d=planDraft ||= newDraft();
     box.replaceChildren();
@@ -1300,11 +1353,17 @@ function planCard(stack){
       }
       box.append(total);show(m);
       if(d.custom[d.mode])button('Reset to recommended macros',box,()=>{delete d.custom[d.mode];draw();},'section-gap');
-      button('Set as my daily goals',box,()=>{
-        state.nutritionPlan={...structuredClone(d),setOn:localDate(),at:Date.now()};persist();render();notify('Daily goals saved.');
-      },'primary wide section-gap');
     }
-    el('p','Estimates only, not medical advice. Don’t use this planner if you are pregnant, have a medical condition or have had an eating disorder.',box,'muted section-gap');
+    goalButton.hidden=!!r.error;
+    const dirty=goalKey(d)!==goalKey(state.nutritionPlan);
+    savedButton(goalButton,!dirty&&!r.error,!r.error);
+    // Preview unsaved typing and slider changes before change/blur commits the draft.
+    for(const input of box.querySelectorAll('input[type="number"],input[type="range"]')){
+      const original=input.value;
+      input.addEventListener('input',()=>{
+        savedButton(goalButton,!dirty&&input.value===original&&!input.validity.badInput,!input.validity.badInput&&input.value!=='');
+      });
+    }
   };
   // planDraft is re-read so a check-in or cloud update replaces it.
   draw();
@@ -2048,13 +2107,16 @@ function splitQuiz(save){
         el('p',result.macros,summary);
       }
       el('p','Learn each movement first. Once your form is consistent, aim for one rep in reserve (RIR) on compound lifts. On the last set of a stable isolation exercise, you can stop at technical failure, when another clean rep is no longer possible.',dialog,'muted');
-      button(mode?'Save split and nutrition goals':'Save this split',dialog,()=>{
+      const saveSplit=button(mode?'Save split and nutrition goals':'Save this split',dialog,()=>{
         if(state!==original||stamp!==state.programAt||(mode&&nutritionStamp!==state.nutritionPlan?.at)){
           dialog.close();notify('Your plan changed. Reopen the builder to review it.');return;
         }
         dialog.close();
         save(result.plan,mode?null:{macros:result.macros},mode?draft:null);
       },'primary section-gap');
+      const splitKey=p=>JSON.stringify(WEEK.map(d=>p?.[d]?[p[d][0],planText(p[d][1])]:null));
+      const sameNutrition=mode?goalKey(draft)===goalKey(state.nutritionPlan):state.splitGuide?.macros===result.macros;
+      savedButton(saveSplit,sameNutrition&&splitKey(state.program)===splitKey(result.plan));
     }else if(i===5){
       const grid=el('div',null,dialog,'field-grid section-gap');
       const weight=number(grid,averaged?'7-day average (lb)':'Current weight (lb)',draft,'weight');
@@ -2133,15 +2195,12 @@ function programEditor(stack){
     return {d,name,list};
   });
   const save=(plan,guide=null,nutrition=null)=>{
-    state.splitGuide=guide;state.program=plan;state.programAt=Date.now();
-    if(nutrition){
-      state.nutritionPlan={...structuredClone(nutrition),setOn:localDate(),at:state.programAt};
-      planDraft=null;
-    }
-    persist();render();notify(nutrition?'Split and nutrition goals saved.':'Program saved.');
+    const changes={splitGuide:guide,program:plan,programAt:Date.now()};
+    if(nutrition)changes.nutritionPlan={...structuredClone(nutrition),setOn:localDate(),at:changes.programAt};
+    return saveForm(saveProgram,state,changes,nutrition?'Split and nutrition goals saved.':'Program saved.');
   };
   const actions=el('div',null,c,'settings-actions section-gap');
-  button('Save program',actions,()=>{
+  const saveProgram=button('Save program',actions,()=>{
     try{
       const plan={};
       for(const {d,name,list} of inputs){const ex=parseDay(list.value,d);if(ex.length)plan[d]=[name.value.trim()||'Workout',ex];}
@@ -2149,6 +2208,14 @@ function programEditor(stack){
       save(plan);
     }catch(e){notify(e.message);}
   },'primary');
+  const programValues=()=>JSON.stringify(inputs.map(({name,list})=>[name.value.trim(),list.value.trim()]));
+  const baseline=programValues();
+  function updateProgram(){
+    const changed=programValues()!==baseline;
+    savedButton(saveProgram,!changed&&!!state.program,changed&&inputs.some(({list})=>list.value.trim()));
+  }
+  for(const {name,list} of inputs)for(const input of [name,list])input.addEventListener('input',updateProgram);
+  updateProgram();
   button('Help me build a split',actions,()=>splitQuiz(save));
 }
 
@@ -2271,13 +2338,21 @@ async function openSheetMapping(parent) {
             option(select,'Skip field','');
             head.forEach((h,i)=>option(select,columnName(i)+' — '+(String(h||'').trim()||'(blank header)'),columnName(i)));
             const previous=saved?.tab===tab?saved.columns?.[f]:null;
-            select.value=previous && columnIndex(previous)<head.length?previous:guessColumn(head,f);
+            select.value=previous===''?'':previous&&columnIndex(previous)<head.length?previous:guessColumn(head,f);
             mapping[f]=select.value;
             select.onchange=()=>{mapping[f]=select.value;};
           }
         }
         tabSelect.onchange=showColumns;showColumns();
       }
+      const mappingKey=m=>JSON.stringify([+m?.headerRow,mappingGroups.map(group=>{
+        const entry=m?.groups?.[group];
+        return entry?.tab?[entry.tab,...fieldsFor(group).map(f=>entry.columns?.[f]||'')]:null;
+      })]);
+      const updateMap=()=>{
+        const ready=+rowInput.value===headerRow;
+        savedButton(saveMapBtn,ready&&mappingKey(draft)===mappingKey(state.settings.sheetMapping),ready);
+      };
       const saveMapBtn=button('Save sheet mapping',content,async()=>{
         saveMapBtn.disabled=true;
         try{
@@ -2289,10 +2364,10 @@ async function openSheetMapping(parent) {
           if(new Set(selected).size!==selected.length){notify(group+' maps multiple fields to one column.');return;}
         }
         if(!Object.values(draft.groups).some(g=>g.tab)){notify('Choose at least one tab.');return;}
-        state.settings.sheetMapping=structuredClone(draft);
-        await persist();render();notify('Sheet mapping saved on this device.');
-        }finally{saveMapBtn.disabled=false;}
+        await saveForm(saveMapBtn,state.settings,{sheetMapping:structuredClone(draft)},'Sheet mapping saved on this device.');
+        }finally{updateMap();}
       },'primary section-gap');
+      content.onchange=updateMap;rowInput.oninput=updateMap;updateMap();
     }catch(e){notify('Could not load sheet headers. '+e.message);}
     finally{load.disabled=false;}
   }
