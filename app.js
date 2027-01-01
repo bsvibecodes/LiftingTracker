@@ -323,7 +323,7 @@ function train() {
 }
 function clock(seconds) {seconds=Math.max(0,Math.ceil(seconds));return Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');}
 // Rest alarm. It can only ring while the app is open; the screen is kept awake for that.
-let audio=null, alarmTimeout=0, rungFor=0, wakeLock=null;
+let audio=null, alarmTimeout=0, alarmRepeat=0, rungFor=0, wakeLock=null;
 let tones=[], previousSession=null;
 function armAlarm(){
   try {
@@ -335,6 +335,13 @@ function armAlarm(){
 }
 function startAlarm(){
   stopAlarm();
+  playChime();
+  alarmRepeat=setInterval(()=>{
+    if(!timerEnd||timerEnd>Date.now()){stopAlarm();return;}
+    playChime();
+  },2000);
+}
+function playChime(){
   try {
     if(navigator.audioSession){
       previousSession=navigator.audioSession.type;
@@ -342,7 +349,7 @@ function startAlarm(){
     }
   } catch {}
   armAlarm();
-  alarmTimeout=setTimeout(stopAlarm,1100);
+  alarmTimeout=setTimeout(endChime,1100);
   try { navigator.vibrate?.([180,80,180]); } catch {}
   try {
     if(!audio)return;
@@ -358,6 +365,10 @@ function startAlarm(){
   } catch {}
 }
 function stopAlarm(){
+  clearInterval(alarmRepeat);alarmRepeat=0;
+  endChime();
+}
+function endChime(){
   clearTimeout(alarmTimeout);alarmTimeout=0;
   for(const tone of tones)try{tone.stop();tone.disconnect();}catch{}
   tones=[];
@@ -374,7 +385,7 @@ async function keepAwake(on){
 function updateTimer() {
   const now=Date.now(), running=timerEnd>now;
   if(document.visibilityState==='visible')keepAwake(running);
-  if(running&&alarmTimeout)stopAlarm();
+  if(running&&alarmRepeat)stopAlarm();
   if(timerEnd&&!running&&rungFor!==timerEnd){
     rungFor=timerEnd;
     if(now-timerEnd<60000)startAlarm();
@@ -407,6 +418,29 @@ const foodCache=new Map();
 function foodWords(s){
   return s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f'’]/g,'').match(/[a-z0-9]+/g)||[];
 }
+const GRAMS_PER_OZ=28.349523125;
+function foodServing(item,values){
+  const amount=Number(item.servingSize??item.serving_quantity);
+  const unit=String(item.servingSizeUnit||item.serving_quantity_unit||'').trim().toLowerCase();
+  const label=String(item.serving_size||item.householdServingFullText||'').toLowerCase();
+  let grams=0;
+  if(/^(g|grm|grams?)$/.test(unit))grams=amount;
+  else if(/^(oz|onz|ounces?)$/.test(unit))grams=amount*GRAMS_PER_OZ;
+  if(!(grams>0)){
+    const match=label.match(/(?:^|[\s(])(\d+(?:[.,]\d+)?)\s*(?:g|grams?)\b/);
+    const oz=label.match(/(?:^|[\s(])(\d+(?:[.,]\d+)?)\s*(?:oz|ounces?)\b/);
+    if(match)grams=Number(match[1].replace(',','.'));
+    else if(oz&&!/fl(?:uid)?\.?\s*(?:oz|ounces?)/.test(label))grams=Number(oz[1].replace(',','.'))*GRAMS_PER_OZ;
+  }
+  if(!Number.isFinite(grams)||grams<=0)return null;
+  const kcal=item.nutriments?.['energy-kcal_serving'];
+  return {grams,calories:Math.round(Number.isFinite(kcal)&&kcal>=0?kcal:values.calories*grams/100)};
+}
+function servingText(row){
+  const s=row.serving;
+  if(!s)return 'Serving size unavailable · '+Math.round(row.values.calories)+' kcal per 100 g';
+  return s.calories+' kcal per serving · '+Number(s.grams.toFixed(2))+' g / '+Number((s.grams/GRAMS_PER_OZ).toFixed(2))+' oz';
+}
 function foodRows(data,source){
   const rows=[];
   for(const item of (source==='USDA'?data.foods:data.products)||[]){
@@ -420,7 +454,7 @@ function foodRows(data,source){
     if(!title)continue;
     const brand=item.brandName||item.brandOwner||item.brands;
     const name=[title,brand].filter(Boolean).join(' · ');
-    rows.push({name,values,source,words:foodWords(name)});
+    rows.push({name,values,source,serving:foodServing(item,values),words:foodWords(name)});
   }
   return rows;
 }
@@ -430,7 +464,7 @@ function rankFoods(rows,words,raw){
     if(raw&&(row.source!=='USDA'||!row.words.includes('raw')))continue;
     const hits=words.map(w=>row.words.some(x=>x===w)?3:row.words.some(x=>x.startsWith(w))?2:0);
     if(!hits.some(Boolean))continue;
-    const key=row.words.join(' ')+JSON.stringify(Object.values(row.values).map(Math.round));
+    const key=row.words.join(' ')+':'+(row.serving?.grams||0)+':'+JSON.stringify(Object.values(row.values).map(Math.round));
     const score=hits.reduce((a,b)=>a+b,0)+(hits.every(Boolean)?20:0)
       +(row.words.join(' ').includes(words.join(' '))?5:0);
     if(!unique.has(key))unique.set(key,{...row,score});
@@ -465,6 +499,7 @@ function foodSearch(parent,save){
   function choose(choice){
     cancel();selected=true;items=[];query.value=choice.name;
     status.textContent='';results.replaceChildren();
+    el('p',servingText(choice),results,'muted');
     const weight=field(results,raw.checked?'Raw weight (g)':'Weight (g)','number','');
     weight.step='any';weight.min='0';weight.inputMode='decimal';
     const preview=el('p','',results,'muted');
@@ -490,7 +525,7 @@ function foodSearch(parent,save){
       const option=el('div',null,list,'food-option');
       option.id='food-choice-'+i;option.setAttribute('role','option');
       el('strong',row.name,option);
-      el('small',Math.round(row.values.calories)+' kcal / 100 g · '+row.source,option);
+      el('small',servingText(row)+' · '+row.source,option);
       option.onmousedown=e=>e.preventDefault();
       option.onclick=()=>choose(row);
     });
@@ -524,7 +559,7 @@ function foodSearch(parent,save){
       const sources=[['USDA','https://api.nal.usda.gov/fdc/v1/foods/search?'+params]];
       if(!onlyRaw)sources.push(['Open Food Facts','https://world.openfoodfacts.org/cgi/search.pl?'+new URLSearchParams({
         search_terms:term,search_simple:'1',action:'process',json:'1',page_size:'50',
-        fields:'product_name,product_name_en,brands,nutriments'
+        fields:'product_name,product_name_en,brands,nutriments,serving_size,serving_quantity,serving_quantity_unit'
       })]);
       const found=[];let ok=0;
       if(!local.length)status.textContent='Searching…';
@@ -1090,7 +1125,6 @@ async function loadSheetHistory(draw,quiet){
 function progress() {
   hero('LIFTING TRENDS','Progress','Estimated one-rep maximums from your logged sets.');
   const stack=el('div',null,$('view'),'stack');
-  progressPhotos(stack);
   const records=allRecords();
   for(const lift of LIFTS) {
     const by={};
@@ -1100,17 +1134,7 @@ function progress() {
     const points=Object.entries(by).sort(([a],[b])=>a.localeCompare(b)).map(([date,value])=>({date,value}));
     const c=card(stack,lift);el('div',points.length?Math.max(...points.map(p=>p.value))+' lb':'—',c,'stat');el('p','Best estimated max',c,'muted');chart(c,points);
   }
-  const c=card(stack,'Log another lift');
-  const sel=el('select',null,el('label','Lift',c));
-  for(const n of ['Back squat',fs,'Bench','Deadlift']){const o=el('option',n,sel);o.value=n;}
-  const g=el('div',null,c,'field-grid'),w=field(g,'Pounds','number',''),r=field(g,'Reps','number','');
-  w.min='0';r.min='0';r.step='1';const d=field(c,'Date','date',date);
-  button('Save lift',c,()=>{
-    if(!d.value||w.value===''||r.value===''||+w.value<0||+r.value<0||!Number.isInteger(+r.value)){notify('Enter a date, weight and whole-number reps.');return;}
-    const key=d.value+'_extra';const s=state.sessions[key]||={date:d.value,day:'extra',variants:{},sets:{}};
-    const id=uid();s.sets[id]={id,n:sel.value,w:+w.value,r:+r.value,done:true,top:true,paused:false,synced:false,at:Date.now()};
-    persist();notify('Lift saved on this device.');render();
-  },'primary');
+  progressPhotos(stack);
 }
 function historyPage() {
   hero('TRAINING RECORDS','History','Review imported history and sets logged on this device.');
