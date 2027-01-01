@@ -106,13 +106,13 @@
 /* Rest timer states */
 .support .timer-panel[data-mode] {
   display:grid;
-  grid-template-columns:minmax(0,1fr) auto;
+  grid-template-columns:minmax(0,1fr);
   align-items:center;
   gap:10px;
   container-type:inline-size;
 }
 .timer-panel[data-mode] > h2,
-.timer-panel[data-mode] > .timer { margin:0; line-height:1.2; }
+.timer-panel[data-mode] > .timer { margin:0; line-height:1.2; text-align:center; justify-self:center; }
 .timer-panel[data-mode] > h2 {font-size:1rem;}
 .timer-panel[data-mode] .timer {font-variant-numeric:tabular-nums; font-size:1.55rem;}
 .timer-panel[data-mode] .timer-actions {display:grid;grid-auto-flow:column;grid-auto-columns:1fr;}
@@ -128,7 +128,6 @@
   .timer-panel[data-mode="complete"] .timer {animation:none;}
 }
 @container (max-width:255px) {
-  .timer-panel[data-mode] > * {grid-column:1/-1;text-align:center;}
   .timer-panel[data-mode] button {min-width:0;}
 }
 
