@@ -102,3 +102,32 @@
   .side-note>span:not(.status-dot){grid-column:2;grid-row:2;align-self:start;color:var(--green);overflow:hidden;text-overflow:ellipsis}
   .side-note #auth-btn{grid-column:3;grid-row:1/3;white-space:nowrap}
 }
+
+/* Rest timer states */
+.support .timer-panel[data-mode] {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto;
+  align-items:center;
+  gap:10px;
+  container-type:inline-size;
+}
+.timer-panel[data-mode] > h2,
+.timer-panel[data-mode] > .timer { margin:0; line-height:1.2; }
+.timer-panel[data-mode] > h2 {font-size:1rem;}
+.timer-panel[data-mode] .timer {font-variant-numeric:tabular-nums; font-size:1.55rem;}
+.timer-panel[data-mode] .timer-actions {display:grid;grid-auto-flow:column;grid-auto-columns:1fr;}
+.timer-panel[data-mode] button {min-width:3.1rem;min-height:42px;padding:6px;}
+.timer-panel[data-mode="idle"] > :is(.timer,.controls),
+.timer-panel[data-mode="running"] > :is(h2,.presets),
+.timer-panel[data-mode="complete"] > :is(h2,.presets) {display:none;}
+.timer-panel[data-mode="complete"] .timer {
+  font-size:1.05rem;letter-spacing:normal;animation:restFlash 1s ease-in-out infinite;
+}
+@keyframes restFlash {50% {opacity:.36}}
+@media (prefers-reduced-motion:reduce) {
+  .timer-panel[data-mode="complete"] .timer {animation:none;}
+}
+@container (max-width:255px) {
+  .timer-panel[data-mode] > * {grid-column:1/-1;text-align:center;}
+  .timer-panel[data-mode] button {min-width:0;}
+}
