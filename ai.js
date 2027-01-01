@@ -55,7 +55,7 @@ window.photoEstimate = {
     if (!auth?.currentUser) return "Sign in to use photo estimates.";
     return "";
   },
-  async run(file) {
+  async run(file, grams) {
     const activeModel = initAI();
     if (!activeModel) throw new Error("Photo estimates are not configured.");
     const bitmap = await createImageBitmap(file);
@@ -76,7 +76,8 @@ window.photoEstimate = {
     }
 
     const result = await activeModel.generateContent([
-      "Estimate total calories and grams of protein, carbs and fat for the food in this photo. Set food to false if there is no food.",
+      "Estimate total calories and grams of protein, carbs and fat for the food in this photo. Set food to false if there is no food." +
+      (Number.isFinite(grams) && grams > 0 ? ` The entire edible portion pictured weighs ${grams} grams excluding the plate. Use that total mass, divide it among the visible foods, and return totals for the full portion.` : ""),
       { inlineData: { data, mimeType: "image/jpeg" } }
     ]);
 
