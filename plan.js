@@ -15,7 +15,8 @@ const MIN_KCAL = { male: 1500, female: 1200 };
 const MIN_FAT_PER_LB = 0.25;
 const PROTEIN_PER_LB = { cut: 0.95, maintain: 0.85, bulk: 0.85 };
 
-function tdee({ weight, heightIn, age, sex, activity }) {
+function tdee({ weight, heightIn, age, sex, activity, maintenance }) {
+  if (maintenance) return maintenance; // accepted number learned from the person's own logs
   const bmr = 10 * weight * 0.45359237 + 6.25 * heightIn * 2.54 - 5 * age + (sex === 'male' ? 5 : -161);
   return Math.round(bmr * ACTIVITY[activity].factor);
 }

@@ -65,7 +65,13 @@ const uid = () => crypto.randomUUID ? crypto.randomUUID() : Date.now()+'-'+Math.
 const days = Object.keys(P);
 const dayNames = {Mon:'Monday',Tue:'Tuesday',Wed:'Wednesday',Thu:'Thursday',Fri:'Friday',Sat:'Saturday',Sun:'Sunday'};
 const pages = ['Train','Body','Progress','History','Settings'];
-const icons = {Train:'▦',Body:'◉',Progress:'↗',History:'◷',Settings:'⚙'};
+const icons = {
+  Train:'M3 9v6M6 6v12M18 6v12M21 9v6M6 12h12',
+  Body:'M12 4a3 3 0 1 0 0 6 3 3 0 0 0 0-6M5 20c0-4 3-7 7-7s7 3 7 7',
+  Progress:'M4 18l6-6 4 4 6-8M15 8h5v5',
+  History:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v5l3 3',
+  Settings:'M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4'
+};
 let page = 'Train', date = localDate(), day = ['Mon','Mon','Tue','Wed','Fri','Fri','Sat'][new Date().getDay()];
 let db, state, writeChain = Promise.resolve(), timerEnd = 0, restSeconds = 240, installPrompt;
 let accessToken = '', tokenExpires = 0, googleLoading;
@@ -153,7 +159,8 @@ function nav() {
   $('navigation').replaceChildren();
   for (const name of pages) {
     const b = button('', $('navigation'), () => {closePhotoWall();page=name;notify('');render();window.scrollTo(0,0);});
-    el('span',icons[name],b,'nav-icon').setAttribute('aria-hidden','true');
+    const icon=el('span',null,b,'nav-icon');icon.setAttribute('aria-hidden','true');
+    icon.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="'+icons[name]+'"/></svg>';
     el('span',name,b);
     if (page===name) b.setAttribute('aria-current','page');
   }
@@ -299,7 +306,7 @@ function train() {
     restSeconds=seconds;timerEnd=Date.now()+seconds*1000;updateTimer();
   });
   button('+30s',actions,()=>{timerEnd=Math.max(Date.now(),timerEnd)+30000;updateTimer();});
-  button('Stop',actions,()=>{timerEnd=0;updateTimer();});
+  button('Stop',actions,()=>{timerEnd=0;stopAlarm();notify('');updateTimer();});
   const plate=card(support,'Plate calculator','plate-panel');
   const input=field(plate,'Total on a 45 lb bar','number','');input.min='45';input.step='0.5';
   const display=el('div',null,plate,'plate');
@@ -313,7 +320,50 @@ function train() {
   updateTimer();
 }
 function clock(seconds) {seconds=Math.max(0,Math.ceil(seconds));return Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');}
+// Rest alarm. It can only ring while the app is open; the screen is kept awake for that.
+let audio=null, alarmLoop=0, rungFor=0, wakeLock=null;
+function armAlarm(){
+  const Ctx=window.AudioContext||window.webkitAudioContext;if(!Ctx)return;
+  audio ||= new Ctx();
+  if(audio.state!=='running')audio.resume().catch(()=>{});
+}
+// Phones only allow sound after a tap.
+document.addEventListener('pointerdown',armAlarm,{passive:true});
+function beep(){
+  if(!audio)return;
+  for(let i=0;i<4;i++){
+    const osc=audio.createOscillator(), gain=audio.createGain(), at=audio.currentTime+i*.2;
+    osc.type='square';osc.frequency.value=1500;
+    gain.gain.setValueAtTime(.5,at);gain.gain.setValueAtTime(0,at+.12);
+    osc.connect(gain).connect(audio.destination);osc.start(at);osc.stop(at+.13);
+  }
+  navigator.vibrate?.([200,100,200]);
+}
+function startAlarm(){
+  stopAlarm();armAlarm();
+  // On iPhone this lets the sound play with the silent switch on.
+  if(navigator.audioSession)navigator.audioSession.type='playback';
+  let times=0;beep();
+  alarmLoop=setInterval(()=>{if(++times>=20)stopAlarm();else beep();},1000);
+}
+function stopAlarm(){
+  clearInterval(alarmLoop);alarmLoop=0;navigator.vibrate?.(0);
+  if(navigator.audioSession)navigator.audioSession.type='auto';
+}
+async function keepAwake(on){
+  try{
+    if(on&&!wakeLock&&navigator.wakeLock){wakeLock=await navigator.wakeLock.request('screen');wakeLock.onrelease=()=>{wakeLock=null;};}
+    else if(!on&&wakeLock){const lock=wakeLock;wakeLock=null;await lock.release();}
+  }catch{}
+}
 function updateTimer() {
+  const running=timerEnd>Date.now();
+  if(document.visibilityState==='visible')keepAwake(running);
+  if(running&&alarmLoop)stopAlarm();
+  if(timerEnd&&!running&&rungFor!==timerEnd){
+    rungFor=timerEnd;
+    if(Date.now()-timerEnd<60000){startAlarm();notify('Rest complete. Tap Stop to silence.');}
+  }
   const d=$('timer-display');if(!d)return;
   const left=timerEnd?Math.max(0,Math.ceil((timerEnd-Date.now())/1000)):0;
   d.textContent=timerEnd && !left?'Rest complete':clock(left);
@@ -562,7 +612,7 @@ function chart(parent,points) {
 // Calorie and macro plan (pounds). The maths lives in plan.js.
 const bmiOf=(lb,inches)=>703*lb/(inches*inches);
 let planDraft=null, sheetHistoryLoaded=false;
-const DAYS_NEEDED=5;
+const AVERAGE_FROM=3;
 const daysAgo=n=>{const d=new Date();d.setDate(d.getDate()-n);return localDate(d);};
 // Sheet rows fill the gaps; anything saved in the app for the same day wins.
 function history(){
@@ -578,6 +628,29 @@ function weekStats(){
   const pick=(from,to,k)=>{const out=[];for(let i=from;i<=to;i++){const v=all[daysAgo(i)]?.[k];if(v>0)out.push(v);}return out;};
   const weights=pick(0,6,'weight'), calories=pick(1,7,'calories');
   return {days:weights.length,weight:weights.length?Math.round(mean(weights)*10)/10:'',calories:calories.length?Math.round(mean(calories)):null};
+}
+// Maintenance worked out from the last four weeks: average intake minus what the weight trend explains.
+function learnedMaintenance(formula){
+  const all=history(), dayNo=d=>Math.round(Date.parse(d)/86400000), today=dayNo(localDate());
+  // A day counts as complete when its calories are at least half the formula estimate. Today is still in progress.
+  const full=c=>c>=formula*.5;
+  const usable=Object.entries(all).map(([date,v])=>({age:today-dayNo(date),...v})).filter(x=>x.age>=1);
+  const recent=usable.filter(x=>x.age<=28);
+  const weights=recent.filter(x=>x.weight>0), eaten=recent.filter(x=>full(x.calories));
+  const span=weights.length?Math.max(...weights.map(x=>x.age))-Math.min(...weights.map(x=>x.age))+1:0;
+  const progress={weighIns:weights.length,calorieDays:eaten.length,span};
+  if(span<14||weights.length<8||eaten.length<10)return {progress};
+  // Only calories eaten over the same stretch as the weigh-ins.
+  const first=Math.max(...weights.map(x=>x.age)), intake=eaten.filter(x=>x.age<=first);
+  if(intake.length<Math.max(10,span*.7))return {progress};
+  const mean=a=>a.reduce((t,x)=>t+x,0)/a.length;
+  const mx=mean(weights.map(x=>-x.age)), my=mean(weights.map(x=>x.weight));
+  const slope=weights.reduce((t,x)=>t+(-x.age-mx)*(x.weight-my),0)/weights.reduce((t,x)=>t+(-x.age-mx)**2,0);
+  const own=Math.min(formula*1.35,Math.max(formula*.65,mean(intake.map(x=>x.calories))-slope*3500));
+  // Trust the logs more for each extra week of history.
+  const history_=Math.max(...usable.filter(x=>x.weight>0||full(x.calories)).map(x=>x.age));
+  const share=Math.min(.85,.4+.1*Math.floor(Math.max(0,history_-14)/7));
+  return {progress,own:Math.round(own),share,blend:Math.round(formula+(own-formula)*share)};
 }
 // Compares this week's average with where the saved plan expected it to be.
 function checkIn(p,week){
@@ -599,8 +672,6 @@ function checkIn(p,week){
   const behind=p.mode==='cut'?gap>0:gap<0;
   const weeks=Math.max(1,Math.ceil(Math.abs(goal-week.weight)/Math.abs(rate)));
   let text=summary+(behind?' You are behind plan.':' You are ahead of plan.');
-  const target=planResult(p).calories;
-  if(behind&&week.calories&&Math.abs(week.calories-target)<=100)text+=' You ate close to your goal, so your activity level may be set too high or too low.';
   return {text,update:{weight:week.weight,weeks:{...p.weeks,[p.mode]:weeks}},label:'Update plan: '+weeks+(weeks===1?' week':' weeks')+' to go'};
 }
 function newDraft(){
@@ -608,9 +679,12 @@ function newDraft(){
   if(p?.v===2)return structuredClone(p);
   return {v:2,mode:'maintain',weight:'',height:p?.height||'',age:'',sex:'',activity:'',goal:{cut:'',bulk:''},weeks:{cut:12,bulk:16},custom:{}};
 }
+function planUser(d){
+  return {weight:+d.weight,heightIn:+d.height,age:+d.age,sex:d.sex,activity:d.activity,maintenance:d.maintenance?.value};
+}
 // Everything shown is worked out from the draft, so calories can never be typed in.
 function planResult(d){
-  const user={weight:+d.weight,heightIn:+d.height,age:+d.age,sex:d.sex,activity:d.activity};
+  const user=planUser(d);
   if(!(user.weight>0&&user.heightIn>0&&user.age>0&&user.sex&&user.activity))return {error:'Fill in your details to see your calories.'};
   const mode=d.mode, target=mode==='maintain'?0:+d.goal[mode];
   if(mode!=='maintain'&&!(target>0))return {error:'Enter a goal weight for your '+mode+'.'};
@@ -635,6 +709,35 @@ function dailyMacroGoals() {
   const r=planResult(p);
   return r.error?null:{calories:r.calories,...r.macros};
 }
+function maintenancePanel(box,d,user,draw){
+  const formula=Planner.tdee({...user,maintenance:undefined}), found=learnedMaintenance(formula);
+  const panel=el('div',null,box,'check-in section-gap');
+  el('h3',d.maintenance?'Your maintenance: '+d.maintenance.value+' calories':'Starting estimate: '+formula+' calories',panel);
+  if(d.maintenance)button('Use the formula instead',panel,()=>{apply(undefined);},'section-gap');
+  if(!found.blend){
+    const p=found.progress;
+    el('p','To learn from your own data: '+Math.min(p.span,14)+' of 14 days, '+Math.min(p.weighIns,8)+' of 8 weigh-ins and '+Math.min(p.calorieDays,10)+' of 10 full calorie days. Log most days.',panel,'muted');
+    return;
+  }
+  const current=d.maintenance?.value||formula;
+  const waiting=d.reviewed&&Date.parse(localDate())-Date.parse(d.reviewed)<7*86400000;
+  // Move at most 200 calories at a time so one odd week can't swing the plan.
+  const next=Math.round(Math.min(current+200,Math.max(current-200,found.blend)));
+  if(waiting||Math.abs(next-current)<50){el('p','Your logs agree closely enough for now. Checked weekly.',panel,'muted');return;}
+  el('p','Your logs suggest maintenance is about '+found.own+'. Blended with the formula ('+Math.round(found.share*100)+'% your data), the new number is '+next+'.',panel,'muted');
+  button('Accept '+next+' calories',panel,()=>apply({value:next}),'primary section-gap');
+  button('Keep '+current,panel,()=>apply(d.maintenance,true),'section-gap');
+  // Updates the on-screen plan and, if one is saved, the daily goals too.
+  function apply(maintenance,kept){
+    const change=plan=>{
+      if(maintenance)plan.maintenance=maintenance;else delete plan.maintenance;
+      if(maintenance||kept)plan.reviewed=localDate();else delete plan.reviewed;
+    };
+    change(d);
+    if(state.nutritionPlan?.v===2){change(state.nutritionPlan);state.nutritionPlan.at=Date.now();persist();}
+    draw();notify(kept?'Kept your current number.':'Maintenance updated.');
+  }
+}
 function planCard(stack){
   const c=card(stack,'Calorie and macro plan');
   const box=el('div',null,c);
@@ -642,12 +745,14 @@ function planCard(stack){
   const draw=()=>{
     const d=planDraft ||= newDraft();
     box.replaceChildren();
-    const week=weekStats(), locked=week.days<DAYS_NEEDED;
-    d.weight=week.weight;
-    box.className=locked?'plan-locked':'';
+    const week=weekStats(), averaged=week.days>=AVERAGE_FROM;
+    if(averaged)d.weight=week.weight;
+    else if(!d.weight)d.weight=week.weight;
     const grid=el('div',null,box,'field-grid');
-    const bind=(input,key)=>{input.onchange=()=>{d[key]=input.value;draw();};};
-    field(grid,'7-day average weight (lb)','number',d.weight).readOnly=true;
+    // Changing your details starts again from the formula.
+    const bind=(input,key)=>{input.onchange=()=>{d[key]=input.value;if(key!=='weight')delete d.maintenance;draw();};};
+    const weight=field(grid,averaged?'7-day average weight (lb)':'Current weight (lb)','number',d.weight);
+    weight.step='0.1';weight.readOnly=averaged;bind(weight,'weight');
     bind(field(grid,'Height (inches)','number',d.height),'height');
     bind(field(grid,'Age','number',d.age),'age');
     const choose=(label,key,options)=>{
@@ -658,7 +763,7 @@ function planCard(stack){
     choose('Sex','sex',[['male','Male'],['female','Female']]);
     choose('Activity level','activity',Object.entries(Planner.ACTIVITY).map(([k,a])=>[k,a.label]));
     button('Refresh from my sheet',box,()=>loadSheetHistory(draw),'section-gap');
-    const review=!locked&&checkIn(state.nutritionPlan,week);
+    const review=averaged&&checkIn(state.nutritionPlan,week);
     if(review){
       const panel=el('div',null,box,'check-in section-gap');
       el('h3','Weekly check-in',panel);el('p',review.text,panel,'muted');
@@ -671,6 +776,8 @@ function planCard(stack){
       },'section-gap');
     }
 
+    const user=planUser(d);
+    if(user.weight>0&&user.heightIn>0&&user.age>0&&user.sex&&user.activity)maintenancePanel(box,d,user,draw);
     const modes=el('div',null,box,'plan-modes section-gap');
     const r=planResult(d);
     for(const mode of ['cut','maintain','bulk']){
@@ -681,7 +788,6 @@ function planCard(stack){
       const goal=field(tile,'Goal weight (lb)','number',d.goal[mode]);goal.step='0.1';
       goal.onchange=()=>{d.goal[mode]=goal.value;d.mode=mode;draw();};
       // Weeks can never go below the fastest safe pace.
-      const user={weight:+d.weight,heightIn:+d.height,age:+d.age,sex:d.sex,activity:d.activity};
       const ready=user.weight>0&&user.heightIn>0&&user.age>0&&user.sex&&user.activity&&+d.goal[mode]>0;
       const lim=ready?Planner.weekLimits(mode,user,+d.goal[mode]):null;
       const min=lim?.min||1, max=Math.max(104,min);
@@ -700,7 +806,7 @@ function planCard(stack){
     else{
       const m=r.macros, w=r.user.weight;
       el('h3','Daily: '+r.calories+' calories',box).classList.add('section-gap');
-      let pace='Estimated maintenance: '+Planner.tdee(r.user)+' calories.';
+      let pace=(d.maintenance?'Maintenance from your logs: ':'Starting estimate. Maintenance: ')+Planner.tdee(r.user)+' calories.';
       if(d.mode!=='maintain')pace+=' Pace: '+(Math.abs(w-d.goal[d.mode])/r.weeks).toFixed(1)+' lb per week.';
       el('p',pace,box,'muted');
       const row=el('div',null,box,'field-grid');
@@ -734,16 +840,6 @@ function planCard(stack){
       },'primary wide section-gap');
     }
     el('p','Estimates only, not medical advice. Don’t use this planner if you are pregnant, have a medical condition or have had an eating disorder.',box,'muted section-gap');
-    if(locked){
-      // Everything behind the lock is unreadable and can't be used.
-      const content=el('div',null,null,'plan-blur');content.append(...box.childNodes);
-      content.inert=true;content.setAttribute('aria-hidden','true');box.append(content);
-      const cover=el('div',null,box,'plan-lock');
-      el('div','🔒',cover,'lock-icon').setAttribute('aria-hidden','true');
-      el('h3','Log your weight on '+DAYS_NEEDED+' days to unlock',cover);
-      el('p',week.days+' of '+DAYS_NEEDED+' days logged in the last 7. Your weekly average keeps this accurate.',cover);
-      button('Load history from my sheet',cover,()=>loadSheetHistory(draw),'primary');
-    }
   };
   // planDraft is re-read so a check-in or cloud update replaces it.
   draw();
@@ -801,9 +897,15 @@ function historyPage() {
   const c=card($('view'),'Logged sets'),wrap=el('div',null,c,'table-wrap'),table=el('table',null,wrap);
   const head=el('tr',null,el('thead',null,table));for(const h of ['Date','Exercise','Weight','Reps','Sets','Source'])el('th',h,head);
   const tb=el('tbody',null,table);
+  const groups=new Map();
   for(const x of allRecords().sort((a,b)=>b.date.localeCompare(a.date))) {
+    const key=[x.date,x.n,+x.w,+x.r].join('|');
+    const g=groups.get(key)||groups.set(key,{...x,count:0,sources:new Set()}).get(key);
+    g.count+=+x.count||1;g.sources.add(x.imported?'Claude import':x.synced?'Sheet':'Local');
+  }
+  for(const x of groups.values()) {
     const tr=el('tr',null,tb);
-    for(const v of [displayDate(x.date),x.n,x.w+' lb',x.r,x.count,x.imported?'Claude import':x.synced?'Sheet':'Local'])el('td',v,tr);
+    for(const v of [displayDate(x.date),x.n,x.w+' lb',x.r,x.count+(x.count===1?' set':' sets'),[...x.sources].join(' + ')])el('td',v,tr);
   }
 }
 function download(name,content,type) {
