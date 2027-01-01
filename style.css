@@ -131,3 +131,10 @@
   .timer-panel[data-mode] > * {grid-column:1/-1;text-align:center;}
   .timer-panel[data-mode] button {min-width:0;}
 }
+
+.food-search{position:relative;margin-bottom:10px}
+.food-list{position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:8;max-height:min(36dvh,340px);overflow-y:auto;overscroll-behavior:contain;border:1px solid var(--line);border-radius:12px;background:var(--side);box-shadow:var(--shadow)}
+.food-option{padding:12px 14px;cursor:pointer;color:var(--ink);font-size:.92rem;line-height:1.35;overflow-wrap:anywhere}
+.food-option+.food-option{border-top:1px solid var(--line)}
+.food-option small{display:block;margin-top:4px;color:var(--mut)}
+.food-option:hover,.food-option[aria-selected=true]{background:var(--card2);color:var(--gold)}
