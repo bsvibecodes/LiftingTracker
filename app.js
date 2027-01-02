@@ -976,8 +976,6 @@ function foodSearch(parent,save){
 }
 
 let bodyDate='',scan=null,scanBusy=false;
-const PHOTO_CAP=20;
-const photosUsed=()=>state.aiUse?.day===localDate()?state.aiUse.count:0;
 const scanKey=()=>'meal-scan:'+storeKey;
 function rememberScan(){
   try{
@@ -997,13 +995,9 @@ function restoreScan(){
     if(Date.now()-saved.at>15*60*1000){clearScan();return;}
     scan=saved;bodyDate=scan.when;page='Body';
     if(!scan.result)scan.message=scan.jpeg?'Scan interrupted. Retry the estimate.':'Camera interrupted. Macros unchanged.';
-    if(scan.result&&scan.usage?.day===localDate()&&scan.usage.count>photosUsed()){
-      state.aiUse=scan.usage;persist();
-    }
   }catch{clearScan();}
 }
 function scanProblem(){
-  if(photosUsed()>=PHOTO_CAP)return 'Daily scan limit reached. You can still enter food manually.';
   if(navigator.onLine===false)return 'Reconnect to the internet to scan food.';
   try{return window.photoEstimate?.ready()??'Scanner is loading. Check your connection and try again.';}
   catch{return 'Scanner setup failed. Reload and try again.';}
@@ -1040,16 +1034,15 @@ async function estimatePhoto(job){
     }
     if(!['calories','protein','carbs','fat'].every(k=>Number.isFinite(found[k])&&found[k]>=0))throw Error('incomplete');
     state.aiOk=true;
-    state.aiUse={day:localDate(),count:photosUsed()+1};
     job.result={...found,grams:job.grams};
-    job.usage=state.aiUse;delete job.jpeg;
+    delete job.jpeg;
     job.message='Estimate ready. Review the numbers and tap Add to day’s total.';
     rememberScan();
     try{await persist();}catch{job.message='Estimate ready, but device storage failed. Check your storage before logging.';}
     if(scan===job){scanBusy=false;showScan();}
   }catch(e){
     const reason=e.message==='timeout'?'The estimate timed out.':e.message==='incomplete'?'The estimate was incomplete.':'Could not estimate this photo.';
-    scanError(job,reason+' Retry or take a new photo. No scan was counted.');
+    scanError(job,e.message==='timeout'?reason+' Check your allowance before retrying.':e.message||reason);
   }finally{clearTimeout(timeout);}
 }
 function mealJPEG(source,w,h){
@@ -1247,7 +1240,9 @@ function body() {
   const scanner=el('div',null,food,'meal-scanner section-gap');scanner.id='meal-scan-heading';
   const grams=field(scanner,'Meal weight (g, optional)','number',current?.grams??'');
   grams.inputMode='decimal';grams.min='0';grams.step='any';grams.placeholder='Food only';
-  const take=button('Take a food photo ('+Math.max(0,PHOTO_CAP-photosUsed())+' left today)',scanner,()=>{
+  const planInfo=el('div',null,scanner,'scan-plan');planInfo.id='scan-plan';planInfo.setAttribute('aria-live','polite');
+  window.photoEstimate?.refresh?.();
+  const take=button('Take a food photo',scanner,()=>{
     if(scanBusy)return;
     if(grams.validity.badInput||(grams.value!==''&&!(grams.valueAsNumber>0))){
       notify('Use a positive meal weight or leave it blank.');grams.focus();return;
@@ -1475,7 +1470,7 @@ let planDraft=null, sheetHistoryLoaded=false;
 const AVERAGE_FROM=3;
 const daysAgo=n=>{const d=new Date();d.setDate(d.getDate()-n);return localDate(d);};
 // Sheet rows fill the gaps; anything saved in the app for the same day wins.
-function history(){
+function measurementHistory(){
   const all={};
   for(const source of [state.sheetHistory||{},state.body])
     for(const [date,v] of Object.entries(source))
@@ -1484,14 +1479,14 @@ function history(){
 }
 // The last seven days, today included.
 function weekStats(){
-  const all=history(), mean=a=>a.reduce((t,x)=>t+x,0)/a.length;
+  const all=measurementHistory(), mean=a=>a.reduce((t,x)=>t+x,0)/a.length;
   const pick=(from,to,k)=>{const out=[];for(let i=from;i<=to;i++){const v=all[daysAgo(i)]?.[k];if(v>0)out.push(v);}return out;};
   const weights=pick(0,6,'weight'), calories=pick(1,7,'calories');
   return {days:weights.length,weight:weights.length?Math.round(mean(weights)*10)/10:'',calories:calories.length?Math.round(mean(calories)):null};
 }
 // Maintenance worked out from the last four weeks: average intake minus what the weight trend explains.
 function learnedMaintenance(formula){
-  const all=history(), dayNo=d=>Math.round(Date.parse(d)/86400000), today=dayNo(localDate());
+  const all=measurementHistory(), dayNo=d=>Math.round(Date.parse(d)/86400000), today=dayNo(localDate());
   // A day counts as complete when its calories are at least half the formula estimate. Today is still in progress.
   const full=c=>c>=formula*.5;
   const usable=Object.entries(all).map(([date,v])=>({age:today-dayNo(date),...v})).filter(x=>x.age>=1);
@@ -1829,7 +1824,7 @@ function bodyweightGraph(stack){
   const stats=el('div',null,panel);
   function draw(){
     const today=localDate();
-    const points=Object.entries(history())
+    const points=Object.entries(measurementHistory())
       .map(([date,row])=>({date,value:Number(row.weight)}))
       .filter(p=>inRange(p.date)&&p.date<=today&&Number.isFinite(Date.parse(p.date))&&Number.isFinite(p.value)&&p.value>0)
       .sort((a,b)=>a.date.localeCompare(b.date));
@@ -2987,7 +2982,7 @@ window.workspace={
     clearScan();location.reload();
     return true;
   },
-  export:()=>({preferences:state.preferences||{},photos:state.photos.filter(p=>p.driveId).map(({id,driveId,pose,date,name})=>({id,driveId,pose,date,name})),sessions:Object.fromEntries(Object.entries(state.sessions).map(([k,s])=>[k,{...s,sets:Object.fromEntries(Object.entries(s.sets).filter(([,x])=>x.done||x.at||x.once))}])),sheet:state.settings.sheetId?{sheetId:state.settings.sheetId,sheetName:state.settings.sheetName,sheetMapping:state.settings.sheetMapping}:null,body:state.body,sheetLifts:state.sheetLifts||null,aiUse:state.aiUse||null,nutritionPlan:state.nutritionPlan||null,recipeRatings:state.recipeRatings||null,program:state.program||null,programSlots:state.programSlots||null,activeSplit:state.activeSplit||0,splitGuide:state.splitGuide||null,programAt:state.programAt||0}),
+  export:()=>({preferences:state.preferences||{},photos:state.photos.filter(p=>p.driveId).map(({id,driveId,pose,date,name})=>({id,driveId,pose,date,name})),sessions:Object.fromEntries(Object.entries(state.sessions).map(([k,s])=>[k,{...s,sets:Object.fromEntries(Object.entries(s.sets).filter(([,x])=>x.done||x.at||x.once))}])),sheet:state.settings.sheetId?{sheetId:state.settings.sheetId,sheetName:state.settings.sheetName,sheetMapping:state.settings.sheetMapping}:null,body:state.body,sheetLifts:state.sheetLifts||null,nutritionPlan:state.nutritionPlan||null,recipeRatings:state.recipeRatings||null,program:state.program||null,programSlots:state.programSlots||null,activeSplit:state.activeSplit||0,splitGuide:state.splitGuide||null,programAt:state.programAt||0}),
   merge(remote){
     let changed=false;
     const take=(to,key,v)=>{if(v && (!to[key] || (v.at||0)>(to[key].at||0))){to[key]=v;changed=true;}};
@@ -3010,8 +3005,6 @@ window.workspace={
     if(remote.sheet&&!state.settings.sheetId){Object.assign(state.settings,remote.sheet);changed=true;}
     if(remote.preferences?.rest)restSeconds=pref('rest',240);
     if((remote.sheetLifts?.at||0)>(state.sheetLifts?.at||0)){state.sheetLifts=remote.sheetLifts;changed=true;}
-    const use=remote.aiUse;
-    if(use?.day===localDate()&&use.count>photosUsed()){state.aiUse=use;changed=true;}
     if((remote.nutritionPlan?.at||0)>(state.nutritionPlan?.at||0)){state.nutritionPlan=remote.nutritionPlan;planDraft=null;changed=true;}
     if((remote.programAt||0)>(state.programAt||0)){state.program=remote.program;state.programSlots=remote.programSlots||null;state.activeSplit=remote.activeSplit||0;state.splitGuide=remote.splitGuide||null;state.programAt=remote.programAt;changed=true;}
     if(changed){captureCloudChanges();persistRaw(true);render();}
@@ -3024,7 +3017,12 @@ async function start(){
     state={...base,...saved,settings:{...base.settings,...(saved.settings||{})}};
     applyProgram();
     const todayCode=WEEK[(new Date().getDay()+6)%7];if(P[todayCode])day=todayCode;
-    initExtras();restoreScan();if(!scan)chooseLanding();render();
+    initExtras();restoreScan();if(!scan)chooseLanding();
+    if(new URLSearchParams(location.search).has('billing')){
+      window.history.replaceState(null,'',location.pathname);
+      page='Body';nutritionView='Diary';
+    }
+    render();
     if(scan)$('meal-scan-heading')?.scrollIntoView({block:'center'});
     loadGoogle().catch(()=>{});
     window.workspaceReady=true;

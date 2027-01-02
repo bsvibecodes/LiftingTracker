@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "scripts": {
+    "build": "node build.cjs",
+    "test": "node build.cjs && node workspace.test.cjs && node smoke.cjs && node --test scans.test.cjs"
+  },
+  "dependencies": {
+    "firebase-admin": "14.7.0",
+    "stripe": "23.4.0"
+  }
+}

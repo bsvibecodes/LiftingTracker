@@ -815,7 +815,7 @@ function todayPage(){
     for(const d of missed)button('Make up '+d+' · '+P[d][0],row,()=>makeUp(d));
   }
   const weight=card(grid,'Bodyweight','today-weight');
-  const points=Object.entries(history()).filter(([d,v])=>d<=today&&v.weight>0).sort(([a],[b])=>a.localeCompare(b)).map(([date,v])=>({date,value:+v.weight}));
+  const points=Object.entries(measurementHistory()).filter(([d,v])=>d<=today&&v.weight>0).sort(([a],[b])=>a.localeCompare(b)).map(([date,v])=>({date,value:+v.weight}));
   const last=points.at(-1);
   if(last){
     el('strong',last.value+' lb',weight,'today-value');

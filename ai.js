@@ -1,106 +1,78 @@
-// Photo calorie estimates through Firebase AI Logic. The Gemini key never reaches the browser.
-import { getApp, getApps } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-app.js";
-import { initializeAppCheck, ReCaptchaEnterpriseProvider } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-app-check.js";
-import { getAI, getGenerativeModel, GoogleAIBackend, Schema } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-ai.js";
-import { appCheckKey } from "./firebase-config.js";
-import { auth } from "./sync.js";
-
-const MODEL = "gemini-3.1-flash-lite";
-let model;
-let appCheckInitialized = false;
-
-function initAI() {
-  if (model || !appCheckKey || !getApps().length) return model;
-  const app = getApp();
-  if (!appCheckInitialized) {
-    try {
-      initializeAppCheck(app, {
-        provider: new ReCaptchaEnterpriseProvider(appCheckKey),
-        isTokenAutoRefreshEnabled: true
-      });
-    } catch (err) {
-      // Safe if another module already initialized App Check on this app.
-      if (!/already exists|already initialized/i.test(String(err?.message || err))) throw err;
-    }
-    appCheckInitialized = true;
-  }
-  const number = Schema.number();
-  model = getGenerativeModel(getAI(app, { backend: new GoogleAIBackend() }), {
-    model: MODEL,
-    generationConfig: {
-      responseMimeType: "application/json",
-      responseSchema: Schema.object({
-        properties: {
-          food: Schema.boolean(),
-          calories: number,
-          protein: number,
-          carbs: number,
-          fat: number
-        }
-      })
-    }
-  });
-  return model;
+import {auth} from './sync.js';
+let cached,loading,sequence=0;
+const currentDay=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'America/New_York'}).format(new Date());
+async function request(action,body={}){
+  const user=auth.currentUser;
+  if(!user)throw Error('Sign in to use food scans.');
+  const token=await user.getIdToken();
+  const response=await fetch('/api/scans',{method:'POST',cache:'no-store',
+    headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+    body:JSON.stringify({action,...body})});
+  if(user!==auth.currentUser)throw Error('Account changed.');
+  const data=await response.json();
+  if(!response.ok)throw Error(data.error||'Scan service unavailable.');
+  return data;
 }
-
-// Initialize on demand so setup errors can be shown in the scanner.
-
-const toFiniteNumber = v => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, v) : 0);
-
-window.photoEstimate = {
-  ready: () => {
-    const activeModel = initAI();
-    if (!activeModel) return "Photo estimates are not set up yet.";
-    if (!auth?.currentUser) return "Sign in to use photo estimates.";
-    return "";
-  },
-  async run(file, grams) {
-    const activeModel = initAI();
-    if (!activeModel) throw new Error("Photo estimates are not configured.");
-    let data;
-    if(typeof file==='string' && file.startsWith('data:image/jpeg;base64,')){
-      data=file.split(',')[1];
-    } else {
-      const bitmap = await createImageBitmap(file);
-      try {
-        const scale = Math.min(1, 768 / Math.max(bitmap.width, bitmap.height));
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-        canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-        const ctx = canvas.getContext("2d");
-        if (!ctx) throw new Error("Canvas unavailable.");
-        ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL("image/jpeg", 0.8);
-        data = dataUrl.split(",")[1];
-        if (!data) throw new Error("Could not encode image.");
-      } finally {
-        bitmap.close?.();
-      }
+function update(){
+  const node=document.getElementById('scan-plan');
+  if(!node)return;
+  const q=status();
+  node.replaceChildren();
+  const label=document.createElement('p');
+  label.textContent=q?q.remaining+' of '+q.limit+' food scans left · Resets at midnight Eastern':auth.currentUser?'Checking daily allowance…':'Sign in to use food scans.';
+  node.append(label);
+  if(!q)return;
+  const action=document.createElement('button');action.type='button';
+  action.textContent=q.manage?'Manage subscription':'Upgrade to 10 scans a day · $2.99 USD/month plus applicable tax';
+  action.onclick=async()=>{
+    action.disabled=true;
+    try{
+      const {url}=await request(q.manage?'portal':'checkout');
+      const destination=new URL(url);
+      if(destination.protocol!=='https:'||!['checkout.stripe.com','billing.stripe.com'].includes(destination.hostname))throw Error('Invalid billing link.');
+      location.assign(url);
+    }catch(e){label.textContent=e.message;action.disabled=false;}
+  };
+  node.append(action);
+  if(!q.manage){
+    const note=document.createElement('small');
+    note.textContent='Renews monthly until canceled. Manage or cancel through Stripe.';
+    node.append(note);
+  }
+}
+function status(){
+  return cached?.uid===auth.currentUser?.uid&&cached?.day===currentDay()?cached:null;
+}
+function refresh(force=false){
+  if(!auth.currentUser){cached=null;update();return;}
+  if(!force&&(loading||status()&&Date.now()-cached.at<30000)){update();return loading;}
+  const seq=++sequence;
+  loading=request('status').then(data=>{
+    if(seq!==sequence)return;
+    cached={...data,uid:auth.currentUser.uid,at:Date.now()};update();
+  }).catch(e=>{
+    if(seq!==sequence)return;
+    cached=null;
+    const panel=document.getElementById('scan-plan');
+    if(panel){
+      panel.textContent=e.message+' ';
+      const retry=document.createElement('button');retry.type='button';retry.textContent='Retry';retry.onclick=()=>refresh(true);panel.append(retry);
     }
-    const result = await activeModel.generateContent([
-      "Estimate total calories and grams of protein, carbs and fat for the food in this photo. Return all four numbers. Set food to false and all numbers to zero if there is no food." +
-      (Number.isFinite(grams) && grams > 0 ? ` The entire edible portion pictured weighs ${grams} grams excluding the plate. Use that total mass, divide it among the visible foods, and return totals for the full portion.` : ""),
-      { inlineData: { data, mimeType: "image/jpeg" } }
-    ]);
-
-    const rawText = typeof result?.response?.text === "function" ? result.response.text() : "";
-    let parsed;
-    try {
-      parsed = JSON.parse(rawText);
-    } catch {
-      throw new Error("Invalid estimate response.");
-    }
-
-    const food = Boolean(parsed?.food);
-    if (!food) return { food: false, calories: 0, protein: 0, carbs: 0, fat: 0 };
-
-    if (!["calories","protein","carbs","fat"].every(k => Number.isFinite(parsed[k]) && parsed[k] >= 0)) throw new Error("incomplete");
-    return {
-      food: true,
-      calories: toFiniteNumber(parsed?.calories),
-      protein: toFiniteNumber(parsed?.protein),
-      carbs: toFiniteNumber(parsed?.carbs),
-      fat: toFiniteNumber(parsed?.fat)
-    };
+  }).finally(()=>{if(seq===sequence)loading=null;});
+  return loading;
+}
+window.photoEstimate={
+  status,refresh,
+  ready:()=>!auth.currentUser?'Sign in to use photo estimates.':status()?.remaining===0?'Daily scan limit reached. You can still enter food manually.':'',
+  async run(file,grams){
+    if(!file?.startsWith('data:image/jpeg;base64,'))throw Error('Invalid photo.');
+    try{return (await request('scan',{jpeg:file.split(',')[1],grams})).result;}
+    finally{cached=null;refresh(true);}
   }
 };
+auth.onAuthStateChanged(user=>{
+  cached=null;loading=null;sequence++;
+  if(document.getElementById('scan-plan'))refresh(true);
+});
+window.addEventListener('focus',()=>{if(document.getElementById('scan-plan'))refresh(true);});
+setInterval(()=>{if(document.getElementById('scan-plan')&&cached&&!status())refresh(true);},30000);
