@@ -186,6 +186,7 @@ function card(parent, title, cls='') {
 }
 function render() {
   if(!state) return;
+  $('once-editor')?.close();
   applyProgram();
   nav(); $('view').replaceChildren();
   ({Train:train,Body:body,Progress:progress,History:historyPage,Settings:settings,Photos:photoWall}[page])();
@@ -324,7 +325,7 @@ function allRecords(includeSheet=true) {
 const hasTop = name => ['Bench',fs,'Back squat','Deadlift'].includes(liftGroup(name));
 function previous(name) {
   const group=liftGroup(name);
-  return allRecords().filter(x=>liftGroup(x.n)===group && (group!=='Bench' || (x.paused===true)===(name===pb)))
+  return allRecords().filter(x=>!x.once && liftGroup(x.n)===group && (group!=='Bench' || (x.paused===true)===(name===pb)))
     .sort((a,b)=>b.date.localeCompare(a.date))[0];
 }
 // The date of that weekday in the current Monday-to-Sunday week.
@@ -340,6 +341,98 @@ window.addEventListener('training-profile',()=>{
   const heading=$('training-heading');
   if(heading)heading.textContent=trainingTitle();
 });
+// One-time accessories live inside the selected session, never the program.
+function workoutKey(ex,s,i){
+  return (ex.once?'@once:'+ex.once.id:variantName(ex,s))+'|'+i;
+}
+function sessionPlan(s){
+  const plan=P[s.day][1].slice();
+  for(const item of Object.values(s.variants.once||{})){
+    if(item.removed)continue;
+    const ex={n:item.name,once:item,s:Array.from({length:item.count},()=>({r:''}))};
+    const index=plan.findIndex(e=>!e.once && e.n===item.base);
+    if(index<0 || plan[index].s.some((_,i)=>s.sets[workoutKey(plan[index],s,i)]?.done))
+      plan.push(ex);
+    else plan[index]=ex;
+  }
+  return plan;
+}
+function saveAccessory(s,item){
+  const items=s.variants.once ||= {};
+  item.at=Math.max(Date.now(),(items[item.id]?.at||0)+1);
+  items[item.id]=item;
+  persist();render();
+  if(!item.removed)document.getElementById('once-'+item.id)?.scrollIntoView({block:'nearest'});
+}
+function accessoryEditor(s,base){
+  const d=el('dialog',null,document.body);
+  d.id='once-editor';
+  d.style.cssText='background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:18px;padding:22px;width:min(390px,92vw);max-height:90dvh;overflow:auto';
+  d.onclose=()=>d.remove();
+  const form=el('form',null,d,'stack');
+  const heading=el('h2',base?'Substitute exercise':'Add exercise',form);
+  heading.id='once-heading';d.setAttribute('aria-labelledby',heading.id);
+  el('p',(base?'Replacing '+variantName(base,s)+' · ':'')+displayDate(s.date)+' only · Accessories',form,'muted');
+  const input=field(form,'Exercise name','text','');
+  input.required=true;input.maxLength=80;input.placeholder='Pull-ups';
+  const list=el('datalist',null,form);list.id='once-names';input.setAttribute('list',list.id);
+  const norm=n=>n.toLowerCase().replace(/[\s\-_.]+/g,'');
+  const names=new Map();
+  for(const {n} of [...allRecords(),{n:'Pull-ups'}]){
+    if(n && groupOf(n)==='Accessories' && !names.has(norm(n))){
+      names.set(norm(n),n);el('option',null,list).value=n;
+    }
+  }
+  const count=field(form,'Number of sets','number',base?.s.length||2);
+  count.required=true;count.min='1';count.step='1';count.max='50';
+  const label=el('label','Weight type',form),mode=el('select',null,label);
+  mode.style.width='100%';
+  for(const [key,text] of [['lb','Weight (lb)'],['bw','Bodyweight'],['plus','Bodyweight + added pounds']])
+    el('option',text,mode).value=key;
+  const error=el('p','',form,'muted');error.setAttribute('role','alert');
+  const submit=el('button',base?'Substitute':'Add exercise',form,'primary wide');submit.type='submit';
+  button('Cancel',form,()=>d.close(),'subtle');
+  form.onsubmit=e=>{
+    e.preventDefault();
+    const raw=input.value.trim().replace(/\s+/g,' ');
+    if(!norm(raw)||/^[=+@-]/.test(raw)||raw.includes('|')){
+      error.textContent='Enter a plain exercise name.';return;
+    }
+    let name=names.get(norm(raw))||raw;
+    if(base && norm(name)===norm(variantName(base,s))){
+      error.textContent='Choose a different exercise.';return;
+    }
+    // Keep main-lift names out of PR groups and the automatic RDL migration.
+    if(groupOf(name)!=='Accessories'||name===fl)name+=' (accessory)';
+    if(s!==session()){d.close();return;}
+    d.close();
+    saveAccessory(s,{id:uid(),name,count:+count.value,mode:mode.value,
+      base:base?.n||'',original:base?variantName(base,s):''});
+  };
+  d.showModal();input.focus();
+}
+function workoutControls(c,s,ex){
+  const item=ex.once;
+  if(!item){
+    const swap=button('⇄ Substitute',c,()=>accessoryEditor(s,ex),'subtle');
+    if(ex.s.some((_,i)=>s.sets[workoutKey(ex,s,i)]?.done)){
+      swap.disabled=true;swap.title='This exercise already has logged sets. Use Add exercise instead.';
+    }
+    return;
+  }
+  c.id='once-'+item.id;
+  const used=ex.s.some((_,i)=>s.sets[workoutKey(ex,s,i)]?.done);
+  const detail=item.base?'Replaces '+item.original:'Extra accessory';
+  el('p',detail+' · '+displayDate(s.date)+' only',c,'muted');
+  if(item.base)button(used?'Restore original and keep logged exercise':'Restore original',c,()=>{
+    saveAccessory(s,{...item,base:'',removed:!used});
+  },'subtle');
+  else if(!used)button('Remove exercise',c,()=>saveAccessory(s,{...item,removed:true}),'subtle');
+  else el('p','Logged sets stay in History. Uncheck unsent sets to remove this exercise.',c,'muted');
+}
+function setWeightLabel(x){
+  return x.mode==='bw'?'BW':x.mode==='plus'?'BW + '+x.w+' lb':x.w+' lb';
+}
 function train() {
   hero('WORKOUT LOG',trainingTitle(),'Log your sets, take a rest, and review your session.');
   $('view').querySelector('h1').id='training-heading';
@@ -362,14 +455,17 @@ function train() {
   const layout=el('div',null,$('view'),'workspace section-gap');
   const stack=el('div',null,layout,'stack');
   const support=el('aside',null,layout,'stack support');
-  const s=session(), plan=P[day][1];
+  const s=session(), plan=sessionPlan(s);
   plan.forEach((ex,index)=>{
     const name=variantName(ex,s), c=card(stack,null);
     const hd=el('div',null,c,'card-head');
     const marker=el('span',String(index+1),hd,'num');
     const title=el('div',null,hd);el('h2',name,title);
     const ranges=[...new Set(ex.s.map(t=>t.r))];
-    el('p',ex.s.length+' sets · '+ranges.join(' then ')+' reps',title);
+    el('p',ex.s.length+(ex.s.length===1?' set':' sets')+' · '+(ex.once?
+      ({bw:'Bodyweight',plus:'Bodyweight + added weight',lb:'Accessory'})[ex.once.mode]:ranges.join(' then ')+' reps'),title);
+    title.style.overflowWrap='anywhere';
+    workoutControls(c,s,ex);
     if(ex.n===fl) el('p','Kelso shrugs are your finisher on each set.',c,'muted');
     if(pullType(ex.n)){
       const chips=el('div',null,c,'chips');
@@ -397,25 +493,36 @@ function train() {
     const rows=el('div',null,c,'sets section-gap');
     const keys=[];
     ex.s.forEach((target,i)=>{
-      const key=name+'|'+i;keys.push(key);
+      const key=workoutKey(ex,s,i);keys.push(key);
       const last=Object.values(state.sessions).filter(p=>p.day===day && p.date<date && p.sets[key]?.done).sort((a,b)=>b.date.localeCompare(a.date))[0]?.sets[key];
-      const x=s.sets[key] ||= {id:uid(),n:name,w:last?.w ?? (activeSplitId()?undefined:state.planWeights?.[day]?.[index]?.[i]) ?? '',r:'',done:false,top:false,paused:name===pb,synced:false};
+      const item=ex.once;
+      const x=s.sets[key] ||= item ? {
+        id:uid(),n:name,once:true,mode:item.mode,w:item.mode==='bw'?0:'',r:'',
+        done:false,top:false,paused:false,synced:false,
+        notes:[item.mode==='bw'?'Bodyweight':item.mode==='plus'?'Bodyweight + added lb':'',
+          item.original?'Instead of '+item.original:'One-time accessory'].filter(Boolean).join(' · ')
+      } : {id:uid(),n:name,w:last?.w ?? (activeSplitId()?undefined:state.planWeights?.[day]?.[index]?.[i]) ?? '',r:'',done:false,top:false,paused:name===pb,synced:false};
       const row=el('div',null,rows,'set-row');
       el('span','Set '+(i+1),row,'set-label');
-      const w=field(row,'Pounds','number',x.w);w.min='0';w.step='0.5';w.inputMode='decimal';
+      const w=field(row,item?.mode==='plus'?'Added lb':item?.mode==='bw'?'Weight':'Pounds','number',x.w);w.min='0';w.step='0.5';w.inputMode='decimal';
       const r=field(row,'Reps','number',x.r);r.min='0';r.step='1';r.placeholder=target.r;r.inputMode='numeric';
       w.disabled=r.disabled=!!x.synced;
+      if(item?.mode==='bw'){w.type='text';w.value='BW';w.disabled=true;}
+      if(item)r.min='1';
       const check=button('✓',row,()=>{
-        if(!x.done && (r.value==='' || !Number.isInteger(+r.value) || +r.value<0 || w.value==='' || !Number.isFinite(+w.value) || +w.value<0)) {
+        if(item && !x.done && (+r.value<1 || (item.mode==='plus' && !(+w.value>0)))){
+          notify('Enter positive reps and any added weight.');return;
+        }
+        if(!x.done && (r.value==='' || !Number.isInteger(+r.value) || +r.value<0 || (item?.mode!=='bw' && (w.value==='' || !Number.isFinite(+w.value) || +w.value<0)))) {
           notify('Enter a valid weight and rep count first.');r.focus();return;
         }
-        x.w=+w.value;x.r=+r.value;x.done=!x.done;x.at=Date.now();
+        x.w=item?.mode==='bw'?0:+w.value;x.r=+r.value;x.done=!x.done;x.at=Date.now();
         if(x.done)renewOnSave();
         persist(); if(x.done){armAlarm();timerEnd=Date.now()+restSeconds*1000;notify('Set logged on this device.');}
         render();
       },'check');
       check.setAttribute('aria-label','Set '+(i+1)+' done');check.setAttribute('aria-pressed',String(x.done));check.disabled=!!x.synced;
-      const update=()=>{x.w=w.value===''?'':+w.value;x.r=r.value===''?'':+r.value;x.at=Date.now();persist();};
+      const update=()=>{x.w=item?.mode==='bw'?0:w.value===''?'':+w.value;x.r=r.value===''?'':+r.value;x.at=Date.now();persist();};
       w.onchange=r.onchange=update;
       const extras=el('div',null,rows,'set-extra');
       if(hasTop(name)){
@@ -426,10 +533,11 @@ function train() {
     });
     const updateMark=()=>{const done=keys.every(k=>s.sets[k]?.done);marker.textContent=done?'✓':String(index+1);marker.className='num'+(done?' done':'');};
     updateMark();
-    const last=previous(name);if(last)el('p','Last logged: '+last.w+' lb × '+last.r+' · '+displayDate(last.date),c,'meta');
+    const last=ex.once?allRecords().filter(x=>x.once&&x.n===name&&x.mode===ex.once.mode).sort((a,b)=>b.date.localeCompare(a.date))[0]:previous(name);if(last)el('p','Last logged: '+setWeightLabel(last)+' × '+last.r+' · '+displayDate(last.date),c,'meta');
   });
+  button('＋ Add exercise',stack,()=>accessoryEditor(s,null),'wide');
   const overview=card(support,'Session overview','session-panel');
-  const done=plan.reduce((n,ex)=>n+ex.s.filter((_,i)=>s.sets[variantName(ex,s)+'|'+i]?.done).length,0),total=plan.reduce((n,e)=>n+e.s.length,0);
+  const done=plan.reduce((n,ex)=>n+ex.s.filter((_,i)=>s.sets[workoutKey(ex,s,i)]?.done).length,0),total=plan.reduce((n,e)=>n+e.s.length,0);
   el('div',done+' / '+total,overview,'stat');
   el('p','Sets logged',overview,'muted');
   const bar=el('div',null,overview,'progress-track');el('i',null,bar).style.width=(total?done/total*100:0)+'%';
@@ -1300,7 +1408,7 @@ function chart(parent,points,byDate=false) {
   const line=document.createElementNS(svg.namespaceURI,'polyline');
   line.setAttribute('points',points.map((p,i)=>(8+position(p,i)*(w-16))+','+(hi===lo?h/2:h-8-(p.value-lo)/(hi-lo)*(h-16))).join(' '));
   line.setAttribute('fill','none');line.setAttribute('stroke','#ffd66e');line.setAttribute('stroke-width','3');line.setAttribute('stroke-linejoin','round');svg.append(line);parent.append(svg);
-  el('p',displayDate(points[0].date)+' – '+displayDate(points.at(-1).date)+(byDate?' · Range ':' · ')+lo+'–'+hi+' lb',parent,'muted');
+  el('p',displayDate(points[0].date)+' – '+displayDate(points.at(-1).date)+' · '+lo+'–'+hi+' lb',parent,'muted');
 }
 // Calorie and macro plan (pounds). The maths lives in plan.js.
 const bmiOf=(lb,inches)=>703*lb/(inches*inches);
@@ -1629,7 +1737,7 @@ async function loadSheetHistory(draw,quiet){
   if(!quiet&&!await ensureGoogle()){tell('Connect Google Sheets first.');return;}
   sheetHistoryLoaded=true;
   try{
-    const owner=state,sheetId=state.settings.sheetId, p=await locate(await openBook('UNFORMATTED_VALUE'),'Nutrition');
+    const sheetId=state.settings.sheetId, p=await locate(await openBook(),'Nutrition');
     if(!p||p.cols.weight===undefined||p.cols.date===undefined){tell('No date and weight columns found on a Nutrition tab.');return;}
     const kg=/kg/i.test(String(p.grid[p.header]?.[p.cols.weight]??'')), today=localDate(), found={};
     for(const r of p.grid.slice(p.header+1)){
@@ -1638,9 +1746,9 @@ async function loadSheetHistory(draw,quiet){
       const entry={};
       if(w>0)entry.weight=kg?Math.round(w*22.0462)/10:w;
       if(c>0)entry.calories=c;
-      if(Object.keys(entry).length)found[date]={...found[date],...entry};
+      if(Object.keys(entry).length)found[date]=entry;
     }
-    if(owner!==state||sheetId!==state.settings.sheetId)return;
+    if(sheetId!==state.settings.sheetId)return;
     state.sheetHistory=found;await persist();draw();tell('Sheet history loaded.');
   }catch(e){tell('Could not read your sheet. '+e.message);}
 }
@@ -1668,17 +1776,8 @@ function bodyweightGraph(stack){
     stats.replaceChildren();
     const last=points.at(-1);
     if(last){
-      const start=Date.parse(last.date)-6*86400000;
-      const recent=points.filter(p=>Date.parse(p.date)>=start);
-      const average=recent.reduce((sum,p)=>sum+p.value,0)/recent.length;
-      if(recent.length>=2){
-        el('div',average.toFixed(1)+' lb',stats,'stat');
-        el('p','7-day average · '+recent.length+' weigh-ins through '+displayDate(last.date),stats,'muted');
-        el('p','Latest weigh-in · '+last.value+' lb on '+displayDate(last.date),stats,'muted');
-      }else{
-        el('div',last.value+' lb',stats,'stat');
-        el('p','Latest weigh-in · '+displayDate(last.date),stats,'muted');
-      }
+      el('div',last.value+' lb',stats,'stat');
+      el('p','Latest weigh-in · '+displayDate(last.date),stats,'muted');
     }
     if(points.length<2)el('p',last?'Log one more day to see your trend.':'Log your weight on two dates in Body to see your trend.',stats,'muted');
     else chart(stats,points,true);
@@ -1686,13 +1785,13 @@ function bodyweightGraph(stack){
   draw();
   if(state.settings.sheetId){
     button('Refresh from my sheet',panel,()=>loadSheetHistory(draw),'section-gap');
-    if(accessToken&&Date.now()<tokenExpires)loadSheetHistory(draw,true);
+    if(!sheetHistoryLoaded&&accessToken&&Date.now()<tokenExpires)loadSheetHistory(draw,true);
   }
 }
 function progress() {
   hero('LIFTING TRENDS','Progress','Estimated one-rep maximums and bodyweight over time.');
   const stack=el('div',null,$('view'),'stack');
-  const records=allRecords();
+  const records=allRecords().filter(x=>!x.once);
   for(const lift of LIFTS){
     const c=card(stack,lift);
     const bench=lift==='Bench',dead=lift==='Deadlift';
@@ -1734,13 +1833,13 @@ function historyPage() {
   const tb=el('tbody',null,table);
   const groups=new Map();
   for(const x of allRecords().sort((a,b)=>b.date.localeCompare(a.date))) {
-    const key=[x.date,x.n,+x.w,+x.r].join('|');
+    const key=[x.date,x.n,x.mode||'lb',+x.w,+x.r].join('|');
     const g=groups.get(key)||groups.set(key,{...x,count:0,sources:new Set()}).get(key);
     g.count+=+x.count||1;g.sources.add(x.imported?'Claude import':x.synced?'Sheet':'Local');
   }
   for(const x of groups.values()) {
     const tr=el('tr',null,tb);
-    for(const v of [displayDate(x.date),x.n,x.w+' lb',x.r,x.count+(x.count===1?' set':' sets'),[...x.sources].join(' + ')])el('td',v,tr);
+    for(const v of [displayDate(x.date),x.n,setWeightLabel(x),x.r,x.count+(x.count===1?' set':' sets'),[...x.sources].join(' + ')])el('td',v,tr);
   }
 }
 function download(name,content,type) {
@@ -2070,19 +2169,12 @@ async function trackerUpdate(book,needed){
   const known=cols.date===0&&cols.weight===1&&cols.reps===2&&cols.paused===7&&
     (cols.e1rm===4||/^=.*e1rm/i.test(h[4]||''));
   const b=standard?dashboard.findIndex(r=>cleanName(r[0])==='bench'||cleanName(r[0])==='benchpress'):-1;
-  // Clear only the four generated dashboard cells. Keep row positions and the lift tab intact.
-  if(standard)dashboard.forEach((row,rowIndex)=>{
-    if(!TAB_NAMES[RDL].includes(cleanName(row[0]))||row[2])return;
-    const generated=v=>!v||(/^=/.test(v)&&/Romanian Deadlift|RDL/i.test(v));
-    if(!generated(row[1])||!generated(row[3]))return;
-    requests.push({updateCells:{start:{sheetId:book.tabs.get('Dashboard').sheetId,rowIndex,columnIndex:0},
-      rows:[{values:[{},{},{},{}]}],fields:'userEnteredValue'}});
-    changes.push('remove the Romanian Deadlift dashboard row only (keep the tab and all sets)');
-  });
+  const free=standard&&(add||book.tabs.has(RDL))&&!dashboard.some(r=>TAB_NAMES[RDL].includes(cleanName(r[0])))&&
+    (dashboard[5]||[]).slice(0,4).every(v=>v==null||v==='');
   const legacy=v=>typeof v==='string'&&v.startsWith('=')&&/MAX\s*\(/i.test(v)&&!/<>\s*TRUE/i.test(v);
   const header=known&&legacy(h[4])&&/e1rm/i.test(h[4]);
   const summary=known&&b>0&&legacy(dashboard[b][1])&&/bench'?\s*!\s*\$?E/i.test(dashboard[b][1]);
-  if(header||summary){
+  if(header||summary||free){
     const template=(await templateRequests()).requests;
     const rows=title=>{
       const id=template.find(r=>r.addSheet?.properties.title===title).addSheet.properties.sheetId;
@@ -2093,6 +2185,7 @@ async function trackerUpdate(book,needed){
     if(header)write('Bench',0,4,[rows('Bench')[0].values[4]]);
     if(summary)write('Dashboard',b,1,[rows('Dashboard')[3].values[1]]);
     if(header||summary)changes.push('update the bench e1RM formulas to prefer touch and go');
+    if(free){write('Dashboard',5,0,rows('Dashboard')[5].values);changes.push('add Romanian Deadlift to the dashboard');}
   }
   if(!move&&!requests.length)return null;
   return {requests,changes,skipped:move?.skipped||0,signature:JSON.stringify([move?.signature,requests,h,dashboard])};
@@ -2121,7 +2214,7 @@ async function syncSets() {
   if(!await ensureGoogle())return;
   const pending=[];
   for(const s of Object.values(state.sessions))for(const x of Object.values(s.sets))
-    if(x.done && !x.synced)pending.push({x,date:s.date,group:groupOf(x.n)});
+    if(x.done && !x.synced)pending.push({x,date:s.date,group:x.once?'Accessories':groupOf(x.n)});
   try{
     const upgraded=await upgradeRDL(pending.some(p=>p.group===RDL));
     if(upgraded===false)return;
@@ -2192,7 +2285,7 @@ function cloudEntities() {
   for(const [sid,s] of Object.entries(state.sessions)) {
     if(Object.keys(s.variants||{}).length)map.set(key('variants',sid),{date:s.date,day:s.day,variants:s.variants});
     for(const [sk,x] of Object.entries(s.sets||{})) {
-      if(x.done || x.r!=='' || x.top || x.synced)map.set(key('set',sid,sk),{date:s.date,day:s.day,set:x});
+      if(x.once || x.done || x.r!=='' || x.top || x.synced)map.set(key('set',sid,sk),{date:s.date,day:s.day,set:x});
     }
   }
   for(const [day,value] of Object.entries(state.body))map.set(key('body',day),value);
@@ -2828,6 +2921,10 @@ window.workspace={
     const take=(to,key,v)=>{if(v && (!to[key] || (v.at||0)>(to[key].at||0))){to[key]=v;changed=true;}};
     for(const [id,s] of Object.entries(remote.sessions||{})){
       const mine=state.sessions[id]||={date:s.date,day:s.day,variants:s.variants||{},sets:{}};
+      if(s.variants?.once){
+        const items=(mine.variants ||= {}).once ||= {};
+        for(const [id,item] of Object.entries(s.variants.once))take(items,id,item);
+      }
       for(const [k,x] of Object.entries(s.sets||{}))take(mine.sets,k,x);
     }
     for(const [d,v] of Object.entries(remote.body||{}))take(state.body,d,v);
