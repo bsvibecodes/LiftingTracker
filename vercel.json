@@ -1,5 +1,10 @@
 {
   "rewrites": [
-    { "source": "/__/:path*", "destination": "https://lifting-tracker-519202.firebaseapp.com/__/:path*" }
-  ]
+    {
+      "source": "/__/:path*",
+      "destination": "https://lifting-tracker-519202.firebaseapp.com/__/:path*"
+    }
+  ],
+  "buildCommand": "node build.cjs",
+  "outputDirectory": "public"
 }
