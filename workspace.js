@@ -457,12 +457,6 @@ function finishView(){
   if(page==='Train'){
     const plate=document.querySelector('.plate-panel input');
     if(plate&&selectedPlate){plate.value=selectedPlate;plate.oninput();}
-    if(!days.length&&!pref('intro',false)){
-      const intro=card($('view'),'First workout','section-gap');
-      el('p','1. Open Settings and choose a workout program. 2. Select a day in Train. 3. Enter weight and reps, then tap ✓ to log a set and start resting.',intro);
-      el('p','Your log stays on this device until you sign in. Sending to Sheets is separate.',intro,'muted');
-      button('Got it',intro,()=>{remember('intro',true);intro.remove();});
-    }
   }
   if(page==='Settings'){
     const stack=$('view').querySelector('.stack');
