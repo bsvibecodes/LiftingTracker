@@ -524,8 +524,10 @@ function train() {
       check.setAttribute('aria-label','Set '+(i+1)+' done');check.setAttribute('aria-pressed',String(x.done));check.disabled=!!x.synced;
       const update=()=>{x.w=item?.mode==='bw'?0:w.value===''?'':+w.value;x.r=r.value===''?'':+r.value;x.at=Date.now();persist();};
       w.onchange=r.onchange=update;
+      const showTop=i===0&&hasTop(name);
+      if(!showTop&&!x.synced)return;
       const extras=el('div',null,rows,'set-extra');
-      if(hasTop(name)){
+      if(showTop){
         const tl=el('label',null,extras);const tc=el('input',null,tl);tc.type='checkbox';tc.checked=!!x.top;tc.disabled=!!x.synced;
         el('span','Top set',tl);tc.onchange=()=>{x.top=tc.checked;x.at=Date.now();persist();};
       }
