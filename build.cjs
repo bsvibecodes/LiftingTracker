@@ -59,7 +59,7 @@ function programData(){
 }
 
 io.mkdirSync('public',{recursive:true});
-const assets=["index.html","style.css","foods.json","plan.js","app.js","photos.js","sync.js","ai.js","firebase-config.js","manifest.webmanifest","icon-192.png","icon-512.png","sw.js"];
+const assets=["index.html","style.css","foods.json","plan.js","app.js","recipes.js","photos.js","sync.js","ai.js","firebase-config.js","manifest.webmanifest","icon-192.png","icon-512.png","sw.js"];
 for(const file of assets)io.copyFileSync(file,'public/'+file);
 const declarations=Object.entries(labels).map(([name,value])=>'const '+name+'='+JSON.stringify(value)+';').join('\n');
 io.writeFileSync('public/data.js',declarations+'\nconst programData='+JSON.stringify(programData())+';\nconst P=structuredClone(programData.plans["3-0-2"].plan);\n');

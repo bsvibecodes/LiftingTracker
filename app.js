@@ -64,8 +64,9 @@ const localDate = (d = new Date()) => [d.getFullYear(), String(d.getMonth()+1).p
 const uid = () => crypto.randomUUID ? crypto.randomUUID() : Date.now()+'-'+Math.random().toString(36).slice(2);
 const days = Object.keys(P);
 const dayNames = {Mon:'Monday',Tue:'Tuesday',Wed:'Wednesday',Thu:'Thursday',Fri:'Friday',Sat:'Saturday',Sun:'Sunday'};
-const pages = ['Train','Body','Progress','History','Settings'];
+const pages = ['Train','Body','Recipes','Progress','History','Settings'];
 const icons = {
+  Recipes:'M7 3v8m-3-8v5a3 3 0 0 0 6 0V3M7 11v10M18 3c-3 2-3 8 0 10v8',
   Train:'M3 9v6M6 6v12M18 6v12M21 9v6M6 12h12',
   Body:'M12 4a3 3 0 1 0 0 6 3 3 0 0 0 0-6M5 20c0-4 3-7 7-7s7 3 7 7',
   Progress:'M4 18l6-6 4 4 6-8M15 8h5v5',
@@ -189,7 +190,7 @@ function render() {
   $('once-editor')?.close();
   applyProgram();
   nav(); $('view').replaceChildren();
-  ({Train:train,Body:body,Progress:progress,History:historyPage,Settings:settings,Photos:photoWall}[page])();
+  ({Train:train,Body:body,Recipes:recipesPage,Progress:progress,History:historyPage,Settings:settings,Photos:photoWall}[page])();
 }
 const RDL='Romanian Deadlift';
 function pullType(name){
@@ -2926,7 +2927,7 @@ window.workspace={
     clearScan();location.reload();
     return true;
   },
-  export:()=>({photos:state.photos.filter(p=>p.driveId).map(({id,driveId,pose,date,name})=>({id,driveId,pose,date,name})),sessions:state.sessions,body:state.body,sheetLifts:state.sheetLifts||null,aiUse:state.aiUse||null,nutritionPlan:state.nutritionPlan||null,program:state.program||null,programSlots:state.programSlots||null,activeSplit:state.activeSplit||0,splitGuide:state.splitGuide||null,programAt:state.programAt||0}),
+  export:()=>({photos:state.photos.filter(p=>p.driveId).map(({id,driveId,pose,date,name})=>({id,driveId,pose,date,name})),sessions:state.sessions,body:state.body,sheetLifts:state.sheetLifts||null,aiUse:state.aiUse||null,nutritionPlan:state.nutritionPlan||null,recipeRatings:state.recipeRatings||null,program:state.program||null,programSlots:state.programSlots||null,activeSplit:state.activeSplit||0,splitGuide:state.splitGuide||null,programAt:state.programAt||0}),
   merge(remote){
     let changed=false;
     const take=(to,key,v)=>{if(v && (!to[key] || (v.at||0)>(to[key].at||0))){to[key]=v;changed=true;}};
@@ -2939,6 +2940,7 @@ window.workspace={
       for(const [k,x] of Object.entries(s.sets||{}))take(mine.sets,k,x);
     }
     for(const [d,v] of Object.entries(remote.body||{}))take(state.body,d,v);
+    for(const [id,v] of Object.entries(remote.recipeRatings||{}))take(state.recipeRatings||={},id,v);
     for(const p of remote.photos||[])if(p.driveId&&!state.photos.some(x=>x.driveId===p.driveId)){state.photos.push({id:p.driveId,driveId:p.driveId,pose:p.pose,date:p.date,name:p.name});changed=true;}
     if((remote.sheetLifts?.at||0)>(state.sheetLifts?.at||0)){state.sheetLifts=remote.sheetLifts;changed=true;}
     const use=remote.aiUse;
