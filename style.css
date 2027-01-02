@@ -165,3 +165,12 @@
 .quiz-day textarea{margin-top:8px;resize:vertical}
 
 button.is-saved:disabled{opacity:.58;background:var(--card2);border-color:var(--line);color:var(--ink);cursor:default;box-shadow:none}
+
+.split-tabs button{max-width:100%;overflow-wrap:anywhere}
+.split-tabs .add-split{font-size:1.2rem;min-width:38px;color:var(--gold)}
+.activity-editor{display:grid;gap:10px;min-width:0}
+.activity-editor textarea{display:block;width:100%;margin-top:6px;resize:vertical;background:var(--cream);color:var(--dark);padding:12px;border:0;border-radius:10px;font:inherit;font-size:1rem;line-height:1.45}
+.activity-editor textarea:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
+.activity-editor summary{cursor:pointer;color:var(--gold);font-size:.9rem;font-weight:650}
+.activity-editor details button{display:block;width:100%;margin-top:6px}
+.activity-editor button[aria-pressed=true]{background:var(--gold);color:var(--dark)}
