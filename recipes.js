@@ -235,8 +235,20 @@ function logRecipe(r,servings){
   renewOnSave();next.at=Date.now();state.body[day]=next;persist();
   return next;
 }
-function linkCard(){
-  const u=recipeUI,box=card($('view'),'Check a recipe link','recipe-filters');
+// The link checker lives in a pop-up that is built once, so closing it keeps what was typed and the last result.
+let linkDialog=null;
+function openLinkChecker(){
+  (linkDialog||=buildLinkChecker()).showModal();
+}
+function buildLinkChecker(){
+  const u=recipeUI,dialog=el('dialog',null,document.body,'confirm-dialog');
+  dialog.setAttribute('aria-labelledby','link-title');
+  const box=el('div',null,dialog,'recipe-filters link-box');
+  const head=el('div',null,box,'link-head');
+  el('h2','Check a recipe link',head).id='link-title';
+  button('Close',head,()=>dialog.close());
+  // A tap on the dimmed area outside the box also closes it.
+  dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close();});
   const url=el('input',null,box);url.type='url';url.placeholder='Paste a recipe link';url.setAttribute('aria-label','Recipe link');
   const extra=el('details',null,box);el('summary','Or paste the ingredients',extra);
   const list=el('textarea',null,extra);list.rows=6;list.placeholder='One ingredient per line';list.setAttribute('aria-label','Ingredients');
@@ -271,11 +283,11 @@ function linkCard(){
     }catch(e){out.replaceChildren(el('p',e.message));}
   });
   box.append(out);show();
+  return dialog;
 }
 function recipesPage(){
   const u=recipeUI,g=mealGoal();
   hero('EAT FOR YOUR PLAN','Recipes','Recipes matched to your macros.');
-  linkCard();
   const panel=card($('view'),null,'recipe-filters'),results=el('div',null,$('view'));
   const reload=()=>loadRecipes(results),redraw=()=>render();
   const search=el('form',null,panel,'recipe-search');
@@ -285,6 +297,7 @@ function recipesPage(){
   const sites=el('div',null,panel,'recipe-chips');
   for(const [name,url] of [['Allrecipes','https://www.allrecipes.com/search?q='],['Cookwell','https://app.cookwell.com/search?q=']])
     button('Search '+name,sites,()=>window.open(url+encodeURIComponent(siteWords(q.value.trim())),'_blank','noopener'));
+  button('Check a recipe link',sites,openLinkChecker).setAttribute('aria-haspopup','dialog');
   const chips=el('div',null,panel,'recipe-chips');
   const chip=(label,on,toggle)=>{const b=button(label,chips,()=>{toggle(!on);redraw();},on?'on':'');b.setAttribute('aria-pressed',on);return b;};
   chip('Fits my macros',u.fit&&!!g,v=>u.fit=v).disabled=!g;

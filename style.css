@@ -194,3 +194,7 @@ button.is-saved:disabled{opacity:.58;background:var(--card2);border-color:var(--
 .recipe summary{cursor:pointer;color:var(--gold)}.recipe ul{padding-left:18px}.recipe details{font-size:.9rem}
 .recipe-log{display:flex;gap:8px}.recipe-log select{flex:1;min-width:0}
 .recipe-filters textarea{width:100%;font:inherit}
+/* Recipe link pop-up: padding sits on the inner box so only the dimmed area counts as outside. */
+.confirm-dialog:has(.link-box){padding:0}
+.link-box{margin:0;padding:22px}
+.link-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
