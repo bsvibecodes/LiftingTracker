@@ -1,6 +1,6 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const {execute}=require('./lib/scans');
-const price={id:'price_scan',active:true,currency:'usd',unit_amount:299,billing_scheme:'per_unit',recurring:{interval:'month',interval_count:1,usage_type:'licensed'}};
+const price={id:'price_scan',tax_behavior:'exclusive',product:{tax_code:'txcd_10103000'},active:true,currency:'usd',unit_amount:299,billing_scheme:'per_unit',recurring:{interval:'month',interval_count:1,usage_type:'licensed'}};
 function fixture(){
   let record={customer:'cus_1'},queue=Promise.resolve();
   const ref={get:async()=>({data:()=>structuredClone(record)})};
@@ -8,7 +8,7 @@ function fixture(){
   const db={collection:()=>({doc:()=>ref}),runTransaction:fn=>{const op=queue.then(()=>fn(tx));queue=op.catch(()=>{});return op;}};
   const auth={verifyIdToken:async t=>{if(t!=='valid')throw Error();return {uid:'test'};}};
   const stripe={prices:{retrieve:async()=>price},subscriptions:{list:()=>[]},
-    checkout:{sessions:{list:async()=>({data:[]}),create:async opts=>{assert.equal(opts.customer,'cus_1');assert.deepEqual(opts.line_items,[{price:price.id,quantity:1}]);return {url:'checkout'};}}},
+    checkout:{sessions:{list:async()=>({data:[{metadata:{price:price.id},mode:'subscription',url:'old-untaxed'}]}),create:async opts=>{assert.equal(opts.automatic_tax.enabled,true);assert.equal(opts.billing_address_collection,'required');assert.equal(opts.customer_update.address,'auto');assert.equal(opts.customer,'cus_1');assert.deepEqual(opts.line_items,[{price:price.id,quantity:1}]);return {url:'checkout'};}}},
     billingPortal:{sessions:{create:async()=>({url:'portal'})}}};
   const svc={db,auth,stripe,priceId:price.id,estimateFood:async()=>({food:true})};
   const run=(action='scan',extra={})=>execute(svc,'valid',{action,jpeg:'/9j/AA==',...extra});
@@ -42,4 +42,12 @@ test('verified token, approved recurring price, no duplicate checkout for past-d
   plan('active',{...price,id:'wrong'});assert.equal((await run('status')).limit,3);
   svc.stripe.prices.retrieve=async()=>({...price,unit_amount:499});
   await assert.rejects(run('checkout'),{http:503});
+});
+
+test('checkout refuses inclusive pricing or a different tax category',async()=>{
+  const {svc,run}=fixture();
+  for(const patch of [{tax_behavior:'inclusive'},{product:{tax_code:null}}]){
+    svc.stripe.prices.retrieve=async()=>({...price,...patch});
+    await assert.rejects(run('checkout'),{http:503});
+  }
 });

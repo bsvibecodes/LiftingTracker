@@ -23,7 +23,7 @@ function update(){
   node.append(label);
   if(!q)return;
   const action=document.createElement('button');action.type='button';
-  action.textContent=q.manage?'Manage subscription':'Upgrade to 10 scans a day · $2.99 USD/month';
+  action.textContent=q.manage?'Manage subscription':'Upgrade to 10 scans a day · $2.99 USD/month plus applicable tax';
   action.onclick=async()=>{
     action.disabled=true;
     try{
