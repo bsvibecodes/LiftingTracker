@@ -135,7 +135,7 @@ function calculateRecipe(recipe){
     if(food.macros[2]>=60&&food.macros[1]>=7)starch+=grams;
   }
   if(!known||known<recipe.ingredients.length*.75)return null;
-  const servings=Math.max(1,Math.min(12,Math.round(meat>=200?meat/170:starch>=150?starch/80:4)));
+  const servings=recipe.servings||Math.max(1,Math.min(12,Math.round(meat>=200?meat/170:starch>=150?starch/80:4)));
   const [calories,protein,carbs,fat]=total.map(v=>Math.round(v/servings));
   return calories?{...recipe,yield:servings+' Servings',calories,protein,carbs,fat}:null;
 }
@@ -235,9 +235,47 @@ function logRecipe(r,servings){
   renewOnSave();next.at=Date.now();state.body[day]=next;persist();
   return next;
 }
+function linkCard(){
+  const u=recipeUI,box=card($('view'),'Check a recipe link','recipe-filters');
+  const url=el('input',null,box);url.type='url';url.placeholder='Paste a recipe link';url.setAttribute('aria-label','Recipe link');
+  const extra=el('details',null,box);el('summary','Or paste the ingredients',extra);
+  const list=el('textarea',null,extra);list.rows=6;list.placeholder='One ingredient per line';list.setAttribute('aria-label','Ingredients');
+  const count=el('input',null,el('label','Servings (leave blank to use the page or an estimate)',box));count.type='number';count.min=1;
+  const out=el('div',null);
+  const show=()=>{
+    out.replaceChildren();const r=u.link;if(!r)return;
+    el('h3',r.name,out);
+    el('p','Per serving: '+r.calories+' kcal, '+r.protein+' g protein, '+r.carbs+' g carbs, '+r.fat+' g fat',out);
+    el('p',r.note,out,'recipe-meta');
+    const done=el('p','',null,'recipe-meta');
+    button('Add 1 serving to today',out,()=>{const t=logRecipe(r,1);done.textContent='Added. Today: '+Math.round(t.calories)+' kcal, '+Math.round(t.protein)+' g protein.';},'primary');
+    out.append(done);
+  };
+  button('Calculate macros',box,async()=>{
+    u.link=null;out.replaceChildren(el('p','Calculating…'));
+    try{
+      const typed=list.value.split('\n').map(t=>t.trim()).filter(Boolean);
+      let data={name:'Your ingredients',ingredients:typed.map(text=>({text})),servings:0,nutrition:{}};
+      if(!typed.length){
+        const res=await fetch('/api/link?url='+encodeURIComponent(url.value.trim()));
+        data=await res.json();if(!res.ok)throw Error(data.error);
+      }
+      const n=data.nutrition,asked=Math.round(+count.value)||0;
+      if(!asked&&n.calories&&n.protein)u.link={name:data.name,calories:Math.round(n.calories),protein:Math.round(n.protein),carbs:Math.round(n.carbs),fat:Math.round(n.fat),note:'Numbers published by the recipe page.'};
+      else{
+        const r=calculateRecipe({...data,servings:asked||data.servings});
+        if(!r)throw Error('Too many ingredients were not recognized to give a useful number.');
+        u.link={...r,note:'Estimated from the ingredients for '+r.yield.toLowerCase()+'.'};
+      }
+      show();
+    }catch(e){out.replaceChildren(el('p',e.message));}
+  });
+  box.append(out);show();
+}
 function recipesPage(){
   const u=recipeUI,g=mealGoal();
   hero('EAT FOR YOUR PLAN','Recipes','Recipes matched to your macros.');
+  linkCard();
   const panel=card($('view'),null,'recipe-filters'),results=el('div',null,$('view'));
   const reload=()=>loadRecipes(results),redraw=()=>render();
   const search=el('form',null,panel,'recipe-search');
