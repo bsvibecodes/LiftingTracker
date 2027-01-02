@@ -80,10 +80,10 @@ let accessToken = '', tokenExpires = 0, googleLoading;
 let cloudBaseline = new Map(), cloudTimer, cloudBusy = false, cloudAgain = false, cloudMessage = '';
 const emptyState = () => ({version:1,sessions:{},body:{},photos:[],seedHistory:[],planWeights:{},settings:{sheetId:'',clientId:DEFAULT_CLIENT_ID}});
 let noticeTimer, activeConfirm=null;
-function notify(text) {
+function notify(text,duration=5000) {
   clearTimeout(noticeTimer);
   $('notice').textContent=text||'';
-  if(text)noticeTimer=setTimeout(()=>{$('notice').textContent='';},5000);
+  if(text)noticeTimer=setTimeout(()=>{$('notice').textContent='';},duration);
 }
 // Confirmations wait for an explicit response.
 function askConfirm(message) {
@@ -1001,6 +1001,11 @@ function showScan(){
   render();
   $('meal-scan-heading')?.scrollIntoView({block:'center'});
 }
+function cancelMealPhoto(job){
+  if(scan!==job)return;
+  clearScan();
+  notify('Macros unchanged.',3000);
+}
 function scanError(job,message){
   if(scan!==job)return;
   scanBusy=false;job.message=message;rememberScan();showScan();
@@ -1071,7 +1076,7 @@ function reviewMeal(job,jpeg){
     if(!readWeight())return;
     close();delete job.jpeg;rememberScan();openMealCamera(job);
   });
-  function cancel(){close();delete job.jpeg;scanError(job,'Macros unchanged.');}
+  function cancel(){close();cancelMealPhoto(job);}
   button('Cancel',actions,cancel);
   dialog.oncancel=e=>{e.preventDefault();cancel();};
   dialog.showModal();
@@ -1079,7 +1084,7 @@ function reviewMeal(job,jpeg){
 function openMealCamera(job){
   return openTrackerCamera({
     label:'Food camera',hint:'Fit the whole meal in the frame.',
-    current:()=>job===scan,cancel:()=>scanError(job,'Macros unchanged.'),
+    current:()=>job===scan,cancel:()=>cancelMealPhoto(job),
     process:source=>mealJPEG(source,source.videoWidth||source.width,source.videoHeight||source.height),
     accept:jpeg=>reviewMeal(job,jpeg),
     fail:()=>scanError(job,'Unable to open the image. Try taking another photo.')

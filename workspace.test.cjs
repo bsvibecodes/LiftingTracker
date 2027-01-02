@@ -11,7 +11,7 @@ function test(name,src){
   vm.runInContext('(()=>{'+src+'})()',sandbox);
   console.log('PASS',name);
 }
-vm.runInContext("let undo;persist=()=>{};render=()=>{};notify=()=>{};undoAction=(s,f)=>undo=f;state=emptyState();initExtras();",sandbox);
+vm.runInContext("let originalNotify=notify,undo;persist=()=>{};render=()=>{};notify=()=>{};undoAction=(s,f)=>undo=f;state=emptyState();initExtras();",sandbox);
 test('manual totals survive add, edit, undo and removal',`
   const d='2026-12-31';
   state.body[d]={weight:100,calories:220,measurements:{arm:10}};
@@ -81,4 +81,19 @@ test('native camera uses rear-facing image capture and removes cancelled input',
   phoneCapture({cancel:()=>cancelled=true});
   assert.equal(input.capture,'environment');assert.equal(input.accept,'image/*');
   assert.ok(clicked&&input.hidden);input.oncancel();assert.ok(removed&&cancelled);
+`);
+
+test('cancelled photo notice expires after three seconds without clearing a newer scan',`
+  const notice={};let timer;
+  document.getElementById=()=>notice;
+  globalThis.clearTimeout=()=>{};
+  globalThis.setTimeout=(fn,ms)=>{timer={fn,ms};return timer;};
+  notify=originalNotify;
+  const job=scan={when:localDate()};
+  cancelMealPhoto(job);
+  assert.equal(scan,null);assert.equal(notice.textContent,'Macros unchanged.');
+  assert.equal(timer.ms,3000);
+  const next=scan={when:localDate()};
+  timer.fn();assert.equal(notice.textContent,'');assert.equal(scan,next);
+  notify('Other notice');assert.equal(timer.ms,5000);
 `);
