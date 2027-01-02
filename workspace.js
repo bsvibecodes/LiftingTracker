@@ -420,13 +420,17 @@ function buildDays(inputs){
         else return add();
         list.dispatchEvent(new Event('input'));read();
       });
-      const target=pick(actions,'Copy to',WEEK.filter(v=>v!==d),WEEK.find(v=>v!==d),()=>{});
-      button('Copy day',actions,async()=>{
+      const target=pick(actions,'Copy to',['',...WEEK.filter(v=>v!==d)],'',value=>{copy.disabled=!value;});
+      target.firstChild.textContent='Select a day';
+      const copy=button('Copy day',actions,async()=>{
+        if(!target.value)return;
         const other=inputs.find(i=>i.d===target.value);
         if(other.list.value&&!await askConfirm('Replace '+other.d+' in this draft?'))return;
         other.list.value=list.value;other.name.value=name.value;
         other.list.dispatchEvent(new Event('input'));other.list.dispatchEvent(new Event('change'));
+        target.value='';copy.disabled=true;
       });
+      copy.disabled=true;
       function add(){lines.push({name:'',groups:[{count:3,reps:'8-10'}]});sync();draw();root.querySelectorAll('input[list]').item(lines.length-1)?.focus();}
       lines.forEach((line,i)=>{
         const item=el('div',null,root,'builder'),head=strip(item);

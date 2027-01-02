@@ -36,7 +36,10 @@ page='History';render();assert.ok(findButton('Delete'));findButton('Delete').onc
 page='Body';render();const dataInput=$('view').querySelector('.field-grid').querySelector('input');dataInput.value='150';dataInput.onchange();assert.equal(state.body[localDate()].weight,150);
 goTo('Progress');findButton('Measurements').onclick();assert.equal(page,'Measurements');goTo('Body');findButton('Diary').onclick();
 page='Progress';render();assert.ok(findButton('1M'));findButton('1M').onclick();
-page='Settings';render();assert.ok(findButton('Copy day'));
+page='Settings';render();const copyButton=findButton('Copy day'),destination=copyButton.parentElement.querySelector('select');
+assert.equal(destination.value,'');assert.equal(destination.firstChild.textContent,'Select a day');assert.ok(copyButton.disabled);
+destination.value='Tue';destination.onchange();assert.equal(copyButton.disabled,false);
+destination.value='';destination.onchange();assert.ok(copyButton.disabled);
 page='Recipes';recipeUI.key=recipeKey();recipeUI.list=[{name:'Soup',ingredients:[{text:'1 cup water'}],id:'s',calories:100,protein:2,carbs:7,fat:1}];render();
 assert.ok(findButton('Log portion'));findButton('Log portion').onclick();assert.equal(state.body[localDate()].calories,100);assert.equal(state.body[localDate()].weight,150);
 goTo('Home');assert.ok(findButton('Resume workout'));findButton('Resume workout').onclick();assert.equal(page,'Train');
