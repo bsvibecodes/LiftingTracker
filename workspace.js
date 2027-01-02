@@ -250,7 +250,7 @@ function copyWorkout(rows){
   if(!/^\d{4}-\d\d-\d\d$/.test(dest)||offsetDate(dest,0)!==dest)return notify('Invalid date.');
   const dayCode=WEEK[(new Date(dest+'T12:00:00').getDay()+6)%7];
   const target=P[dayCode]?dayCode:day;
-  const key=dest+'_'+target+(activeSplitId()?'_split'+activeSplitId():'');
+  const key=sessionId(dest,target);
   const old=state.sessions[key];
   if(old&&(Object.values(old.sets).some(x=>x.done||x.r!==''||x.memo||x.rir!=null||x.at)||old.variants.once||old.variants.layout?.copy))return notify('This workout already has entries. Choose an empty date.');
   const copy=[];
@@ -578,4 +578,155 @@ function scaledList(r,items){
     update();if(!items.children.length)return;
     remember('shopping',[...pref('shopping',[]),...Array.from(items.children,v=>({text:v.textContent,id:uid()}))]);render();notify('Grocery list updated');
   });
+}
+
+// Dashboard reads do not create session drafts.
+function sessionId(iso,code){
+  const id=activeSplitId();
+  return iso+'_'+code+(id?'_split'+id:'');
+}
+function mainPage(){
+  return ({History:'Train',Recipes:'Body',Measurements:'Progress',Photos:'Progress'})[page]||page;
+}
+function goTo(next,restore=false){
+  const current=page==='Body'?nutritionView:page;
+  positions[current]=window.scrollY||0;
+  closePhotoWall();
+  page=next==='Plan'?'Body':next;
+  if(page==='Body')nutritionView=next==='Plan'?'Plan':'Diary';
+  if(next==='Train'&&restore){
+    const active=activeWorkout();
+    if(active){day=active.day;date=active.date;datePicked=false;}
+  }
+  notify('');render();
+  const key=page==='Body'?nutritionView:page;
+  window.scrollTo(0,restore?positions[key]||0:0);
+}
+function sectionNavigation(){
+  const sections={
+    Train:[['Train','Workout'],['History','History']],
+    Body:[['Body','Diary'],['Recipes','Recipes'],['Plan','Plan']],
+    Progress:[['Progress','Trends'],['Measurements','Measurements']]
+  }[mainPage()];
+  if(!sections||page==='Photos')return;
+  const bar=el('nav',null,$('view'),'subpages');
+  bar.setAttribute('aria-label','Section views');
+  for(const [key,label] of sections){
+    const active=key===(page==='Body'&&nutritionView==='Plan'?'Plan':page);
+    const btn=button(label,bar,()=>goTo(key),active?'selected':'');
+    if(active)btn.setAttribute('aria-current','page');
+  }
+}
+function workoutSummary(iso,code){
+  const s=state.sessions[sessionId(iso,code)]||{date:iso,day:code,variants:{},sets:{}};
+  const plan=sessionPlan(s),layout=s.variants.layout||{};
+  let done=0,total=0;
+  for(const ex of plan)ex.s.forEach((_,i)=>{total++;if(s.sets[workoutKey(ex,s,i)]?.done)done++;});
+  const complete=!!layout.end||total>0&&done===total;
+  return {date:iso,day:code,done,total,complete,started:layout.start||0,active:!!layout.start&&!complete,count:plan.length};
+}
+function activeWorkout(){
+  const today=localDate();
+  return days.filter(code=>state.sessions[sessionId(today,code)]).map(code=>workoutSummary(today,code))
+    .filter(w=>w.active).sort((a,b)=>b.started-a.started)[0];
+}
+function chooseLanding(){
+  const work=activeWorkout();
+  page=work?'Train':'Home';
+  if(work){day=work.day;date=work.date;datePicked=false;}
+}
+function greeting(){return window.trainingFirstName?'Welcome back, '+window.trainingFirstName:'Today';}
+function openWorkout(w,start=false){
+  date=w.date;day=w.day;datePicked=date!==localDate();
+  if(start){
+    const layout=session().variants.layout||={};
+    layout.start=layout.at=Date.now();layout.end=0;persist();
+  }
+  goTo('Train');
+}
+function todayPage(){
+  const now=new Date(),today=localDate(now),code=WEEK[(now.getDay()+6)%7];
+  const header=el('div',null,$('view'),'today-header');
+  el('h1',greeting(),header).id='welcome-name';
+  el('p',now.toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric'}),header,'muted');
+  const grid=el('div',null,$('view'),'today-grid');
+  const loggedToday=days.filter(d=>state.sessions[sessionId(today,d)]).map(d=>workoutSummary(today,d)).filter(w=>w.complete||w.done);
+  const training=card(grid,null,'today-training'),work=activeWorkout()||(P[code]?workoutSummary(today,code):loggedToday[0]);
+  el('p','TODAY’S WORKOUT',training,'eyebrow');
+  if(work){
+    el('h2',P[work.day][0],training);
+    el('p',work.count+' exercises · '+work.done+' / '+work.total+' sets',training,'muted');
+    const track=el('div',null,training,'progress-track');
+    el('i',null,track).style.width=(work.total?work.done/work.total*100:0)+'%';
+    button(work.complete?'Review workout':work.active||work.done?'Resume workout':'Start workout',training,()=>openWorkout(work,!work.started&&!work.complete),'primary wide');
+  }else if(days.length){
+    el('h2','Rest day',training);
+    const i=WEEK.indexOf(code);
+    for(let n=1;n<=7;n++){
+      const next=WEEK[(i+n)%7];if(!P[next])continue;
+      el('p','Next up · '+dayNames[next]+' · '+P[next][0],training,'muted');break;
+    }
+    button('View workouts',training,()=>goTo('Train',true),'wide section-gap');
+  }else{
+    el('h2','Set up your split',training);
+    button('Open workout builder',training,()=>{goTo('Settings');document.querySelector('.split-tabs')?.scrollIntoView({block:'center'});},'primary wide section-gap');
+  }
+  const diary=card(grid,'Daily nutrition','today-food'),entry=state.body[today]||{},goals=dailyMacroGoals();
+  for(const [i,key] of nutrients.entries()){
+    const line=el('div',null,diary,'today-nutrient'),amount=entry[key]??0,goal=goals?.[key];
+    el('span',['Calories','Protein','Carbs','Fat'][i],line);
+    if(goal>0){
+      const track=el('div',null,line,'progress-track');
+      el('i',null,track).style.width=Math.min(100,amount/goal*100)+'%';
+    }else el('span','',line);
+    el('strong',round1(amount)+(goal>0?' / '+goal:'')+(i?' g':' kcal'),line);
+  }
+  const actions=strip(diary);
+  button('Add food',actions,()=>{
+    bodyDate='';goTo('Body');
+    $('quick-food')?.scrollIntoView({block:'start'});
+    $('quick-food')?.querySelector('input[type=search]')?.focus({preventScroll:true});
+  },'primary');
+  button('View diary',actions,()=>{bodyDate='';goTo('Body');});
+  const weekly=card(grid,'This week','today-week');
+  const week=WEEK.map(d=>P[d]?workoutSummary(weekDate(d),d):null);
+  const finished=week.filter(w=>w?.complete).length;
+  el('p',days.length?finished+' of '+days.length+' workouts complete · '+Math.round(100*finished/days.length)+'%':'No training days scheduled',weekly,'muted');
+  const calendarRow=el('div',null,weekly,'today-calendar');
+  WEEK.forEach((d,i)=>{
+    const w=week[i],iso=weekDate(d),status=!w?'Rest':w.complete?'Complete':w.active||w.done?'In progress':iso<today?'Not logged':'Scheduled';
+    const b=button('',calendarRow,()=>{if(w)openWorkout(w);},w?.complete?'week-done':'');
+    b.disabled=!w;
+    if(d===code)b.setAttribute('aria-current','date');
+    b.title=dayNames[d]+' · '+(w?P[d][0]+' · ':'')+status;
+    b.setAttribute('aria-label',b.title);
+    el('small',d.slice(0,2),b);el('strong',String(+iso.slice(-2)),b);
+    el('span',!w?'–':w.complete?'✓':w.active||w.done?'◐':iso<today?'·':'○',b);
+  });
+  const weight=card(grid,'Bodyweight','today-weight');
+  const points=Object.entries(history()).filter(([d,v])=>d<=today&&v.weight>0).sort(([a],[b])=>a.localeCompare(b)).map(([date,v])=>({date,value:+v.weight}));
+  const last=points.at(-1);
+  if(last){
+    el('strong',last.value+' lb',weight,'today-value');
+    el('small','Latest · '+displayDate(last.date),weight,'muted');
+    const recent=points.filter(p=>p.date>=daysAgo(6));
+    el('p',recent.length?'7-day average · '+round1(recent.reduce((s,p)=>s+p.value,0)/recent.length)+' lb ('+recent.length+' logged)':'No weigh-ins in the last 7 days',weight,'muted');
+    if(points.length>1)weightSparkline(weight,points.slice(-30));
+  }else el('p','Log a weigh-in to see your trend.',weight,'muted');
+  button('Measurements',weight,()=>{bodyDate='';goTo('Measurements');},'subtle');
+  const recent=card(grid,'Recent achievements','today-records');
+  const rows=allRecords().filter(x=>x.date<=today).sort((a,b)=>b.date.localeCompare(a.date)||(b.loggedAt||0)-(a.loggedAt||0));
+  const records=rows.filter(x=>x.record).slice(0,3);
+  for(const x of records)el('p','PR · '+x.n+' · '+setWeightLabel(x)+' × '+x.r+' · '+displayDate(x.date),recent);
+  const logged=new Set(rows.map(x=>x.date)).size;
+  el('p',logged?logged+' training '+(logged===1?'day':'days')+' logged · '+setCount(rows)+' sets':'Your first logged session will appear here.',recent,'muted');
+  button('View history',recent,()=>goTo('History'),'subtle');
+}
+function weightSparkline(parent,points){
+  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),line=document.createElementNS(ns,'polyline');
+  const values=points.map(p=>p.value),lo=Math.min(...values),hi=Math.max(...values);
+  svg.setAttribute('viewBox','0 0 280 46');svg.setAttribute('role','img');
+  svg.setAttribute('aria-label','Last '+points.length+' weigh-ins, from '+values[0]+' to '+values.at(-1)+' pounds');
+  line.setAttribute('points',values.map((v,i)=>(3+274*i/(values.length-1))+','+(hi===lo?23:41-36*(v-lo)/(hi-lo))).join(' '));
+  svg.append(line);parent.append(svg);
 }

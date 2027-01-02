@@ -64,8 +64,9 @@ const localDate = (d = new Date()) => [d.getFullYear(), String(d.getMonth()+1).p
 const uid = () => crypto.randomUUID ? crypto.randomUUID() : Date.now()+'-'+Math.random().toString(36).slice(2);
 const days = Object.keys(P);
 const dayNames = {Mon:'Monday',Tue:'Tuesday',Wed:'Wednesday',Thu:'Thursday',Fri:'Friday',Sat:'Saturday',Sun:'Sunday'};
-const pages = ['Train','Body','Recipes','Progress','History','Settings'];
+const pages = ['Home','Train','Body','Progress','Settings'];
 const icons = {
+  Home:'M3 10 12 3l9 7v11h-6v-7H9v7H3z',
   Recipes:'M7 3v8m-3-8v5a3 3 0 0 0 6 0V3M7 11v10M18 3c-3 2-3 8 0 10v8',
   Train:'M3 9v6M6 6v12M18 6v12M21 9v6M6 12h12',
   Body:'M12 4a3 3 0 1 0 0 6 3 3 0 0 0 0-6M5 20c0-4 3-7 7-7s7 3 7 7',
@@ -73,7 +74,7 @@ const icons = {
   History:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v5l3 3',
   Settings:'M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4'
 };
-let page = 'Train', date = localDate(), day = ['Mon','Mon','Tue','Wed','Fri','Fri','Sat'][new Date().getDay()];
+let page = 'Home', date = localDate(), day = ['Mon','Mon','Tue','Wed','Fri','Fri','Sat'][new Date().getDay()];
 let db, state, writeChain = Promise.resolve(), timerEnd = 0, restSeconds = 240, installPrompt;
 let accessToken = '', tokenExpires = 0, googleLoading;
 let cloudBaseline = new Map(), cloudTimer, cloudBusy = false, cloudAgain = false, cloudMessage = '';
@@ -149,7 +150,7 @@ function activeSplitId(){
   return state.programSlots?.[state.activeSplit]?.id??state.activeSplit??0;
 }
 function session() {
-  const key = date+'_'+day+(activeSplitId()?'_split'+activeSplitId():'');
+  const key = sessionId(date,day);
   return state.sessions[key] ||= {date,day,variants:{},sets:{}};
 }
 function estimate(w,r) {
@@ -161,13 +162,13 @@ function estimate(w,r) {
 function nav() {
   $('navigation').replaceChildren();
   for (const name of pages) {
-    const b = button('', $('navigation'), () => {positions[page]=scrollY;closePhotoWall();page=name;notify('');render();requestAnimationFrame(()=>window.scrollTo(0,positions[name]||0));});
+    const b = button('', $('navigation'), () => {goTo(name,true);});
     const icon=el('span',null,b,'nav-icon');icon.setAttribute('aria-hidden','true');
     icon.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="'+icons[name]+'"/></svg>';
     el('span',name==='Body'?'Nutrition':name,b);
-    if (page===name) b.setAttribute('aria-current','page');
+    if (mainPage()===name) b.setAttribute('aria-current','page');
   }
-  $('crumb').textContent=page==='Body'?'Nutrition':page;
+  $('crumb').textContent=page==='Body'?'Nutrition':page==='Home'?'Today':page;
   updateCloudStatus();
 }
 function updateCloudStatus() {
@@ -190,7 +191,8 @@ function render() {
   $('once-editor')?.close();
   applyProgram();
   nav(); $('view').replaceChildren();
-  ({Train:train,Body:body,Recipes:recipesPage,Progress:progress,History:historyPage,Settings:settings,Photos:photoWall}[page])();finishView();
+  sectionNavigation();
+  ({Home:todayPage,Train:train,Body:body,Recipes:recipesPage,Progress:progress,Measurements:()=>measurements(bodyDate||localDate()),History:historyPage,Settings:settings,Photos:photoWall}[page])();finishView();
 }
 const RDL='Romanian Deadlift';
 function pullType(name){
@@ -341,6 +343,7 @@ function trainingTitle(){
 window.addEventListener('training-profile',()=>{
   const heading=$('training-heading');
   if(heading)heading.textContent=trainingTitle();
+  if($('welcome-name'))$('welcome-name').textContent=greeting();
 });
 // One-time accessories live inside the selected session, never the program.
 function workoutKey(ex,s,i){
@@ -1161,9 +1164,9 @@ function savedButton(btn,saved,valid=true){
 function body() {
   const when=bodyDate||localDate();
   hero('DAILY LOG','Nutrition','');
-  tabs($('view'),['Diary','Measurements','Plan'],nutritionView,v=>{nutritionView=v;render();});
+
   if(nutritionView==='Plan'){planCard(el('div',null,$('view'),'section-gap'));return;}
-  if(nutritionView==='Measurements'){measurements(when);return;}
+
   const c=card($('view'),'Daily entry');
   const d=field(c,'Date','date',when);d.onchange=()=>{if(d.value){bodyDate=d.value===localDate()?'':d.value;render();}};
   const data=state.body[when]||{};
@@ -1207,7 +1210,7 @@ function body() {
     try { await syncBody(status); } finally { send.disabled=false; }
   },'section-gap');
   const status=el('p','',c,'inline-status'); status.id='nutrition-send-status'; status.setAttribute('role','status');
-  const food=card($('view'),'Add food','section-gap');
+  const food=card($('view'),'Add food','section-gap');food.id='quick-food';
   pick(food,'Meal',meals,mealSlot,v=>mealSlot=v);
   foodSearch(food,addFood);
   const foodName=field(food,'Food name (optional)','text','');
@@ -2987,7 +2990,7 @@ async function start(){
     state={...base,...saved,settings:{...base.settings,...(saved.settings||{})}};
     applyProgram();
     const todayCode=WEEK[(new Date().getDay()+6)%7];if(P[todayCode])day=todayCode;
-    initExtras();restoreScan();render();
+    initExtras();restoreScan();if(!scan)chooseLanding();render();
     if(scan)$('meal-scan-heading')?.scrollIntoView({block:'center'});
     loadGoogle().catch(()=>{});
     window.workspaceReady=true;
@@ -2999,7 +3002,8 @@ let openedOn=localDate();
 function rollOver(){
   const today=localDate();
   if(!state||today===openedOn||document.visibilityState!=='visible')return;
-  if(!datePicked){date=today;const code=WEEK[(new Date().getDay()+6)%7];if(P[code])day=code;render();}
+  if(!datePicked||page==='Home'){datePicked=false;date=today;const code=WEEK[(new Date().getDay()+6)%7];if(P[code])day=code;render();}
+
   openedOn=today;
 }
 document.addEventListener('visibilitychange',rollOver);
