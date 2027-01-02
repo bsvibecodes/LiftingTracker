@@ -1,0 +1,225 @@
+diff --git a/app.js b/app.js
+index 87affb3..0c58c32 100644
+--- a/app.js
++++ b/app.js
+@@ -64,8 +64,9 @@ const localDate = (d = new Date()) => [d.getFullYear(), String(d.getMonth()+1).p
+ const uid = () => crypto.randomUUID ? crypto.randomUUID() : Date.now()+'-'+Math.random().toString(36).slice(2);
+ const days = Object.keys(P);
+ const dayNames = {Mon:'Monday',Tue:'Tuesday',Wed:'Wednesday',Thu:'Thursday',Fri:'Friday',Sat:'Saturday',Sun:'Sunday'};
+-const pages = ['Train','Body','Progress','History','Settings'];
++const pages = ['Train','Body','Recipes','Progress','History','Settings'];
+ const icons = {
++  Recipes:'M7 3v8m-3-8v5a3 3 0 0 0 6 0V3M7 11v10M18 3c-3 2-3 8 0 10v8',
+   Train:'M3 9v6M6 6v12M18 6v12M21 9v6M6 12h12',
+   Body:'M12 4a3 3 0 1 0 0 6 3 3 0 0 0 0-6M5 20c0-4 3-7 7-7s7 3 7 7',
+   Progress:'M4 18l6-6 4 4 6-8M15 8h5v5',
+@@ -189,7 +190,7 @@ function render() {
+   $('once-editor')?.close();
+   applyProgram();
+   nav(); $('view').replaceChildren();
+-  ({Train:train,Body:body,Progress:progress,History:historyPage,Settings:settings,Photos:photoWall}[page])();
++  ({Train:train,Body:body,Recipes:recipesPage,Progress:progress,History:historyPage,Settings:settings,Photos:photoWall}[page])();
+ }
+ const RDL='Romanian Deadlift';
+ function pullType(name){
+@@ -2926,7 +2927,7 @@ window.workspace={
+     clearScan();location.reload();
+     return true;
+   },
+-  export:()=>({photos:state.photos.filter(p=>p.driveId).map(({id,driveId,pose,date,name})=>({id,driveId,pose,date,name})),sessions:state.sessions,body:state.body,sheetLifts:state.sheetLifts||null,aiUse:state.aiUse||null,nutritionPlan:state.nutritionPlan||null,program:state.program||null,programSlots:state.programSlots||null,activeSplit:state.activeSplit||0,splitGuide:state.splitGuide||null,programAt:state.programAt||0}),
++  export:()=>({photos:state.photos.filter(p=>p.driveId).map(({id,driveId,pose,date,name})=>({id,driveId,pose,date,name})),sessions:state.sessions,body:state.body,sheetLifts:state.sheetLifts||null,aiUse:state.aiUse||null,nutritionPlan:state.nutritionPlan||null,recipeRatings:state.recipeRatings||null,program:state.program||null,programSlots:state.programSlots||null,activeSplit:state.activeSplit||0,splitGuide:state.splitGuide||null,programAt:state.programAt||0}),
+   merge(remote){
+     let changed=false;
+     const take=(to,key,v)=>{if(v && (!to[key] || (v.at||0)>(to[key].at||0))){to[key]=v;changed=true;}};
+@@ -2939,6 +2940,7 @@ window.workspace={
+       for(const [k,x] of Object.entries(s.sets||{}))take(mine.sets,k,x);
+     }
+     for(const [d,v] of Object.entries(remote.body||{}))take(state.body,d,v);
++    for(const [id,v] of Object.entries(remote.recipeRatings||{}))take(state.recipeRatings||={},id,v);
+     for(const p of remote.photos||[])if(p.driveId&&!state.photos.some(x=>x.driveId===p.driveId)){state.photos.push({id:p.driveId,driveId:p.driveId,pose:p.pose,date:p.date,name:p.name});changed=true;}
+     if((remote.sheetLifts?.at||0)>(state.sheetLifts?.at||0)){state.sheetLifts=remote.sheetLifts;changed=true;}
+     const use=remote.aiUse;
+diff --git a/build.cjs b/build.cjs
+index a4b53e0..0fa5ed9 100644
+--- a/build.cjs
++++ b/build.cjs
+@@ -59,7 +59,7 @@ function programData(){
+ }
+ 
+ io.mkdirSync('public',{recursive:true});
+-const assets=["index.html","style.css","foods.json","plan.js","app.js","photos.js","sync.js","ai.js","firebase-config.js","manifest.webmanifest","icon-192.png","icon-512.png","sw.js"];
++const assets=["index.html","style.css","foods.json","plan.js","app.js","recipes.js","photos.js","sync.js","ai.js","firebase-config.js","manifest.webmanifest","icon-192.png","icon-512.png","sw.js"];
+ for(const file of assets)io.copyFileSync(file,'public/'+file);
+ const declarations=Object.entries(labels).map(([name,value])=>'const '+name+'='+JSON.stringify(value)+';').join('\n');
+ io.writeFileSync('public/data.js',declarations+'\nconst programData='+JSON.stringify(programData())+';\nconst P=structuredClone(programData.plans["3-0-2"].plan);\n');
+diff --git a/index.html b/index.html
+index 6421d52..6cfa372 100644
+--- a/index.html
++++ b/index.html
+@@ -35,6 +35,7 @@
+   <script src="./data.js"></script>
+   <script src="./photos.js"></script>
+   <script src="./plan.js"></script>
++  <script src="./recipes.js"></script>
+   <script src="./app.js"></script>
+   <script type="module" src="./sync.js"></script>
+   <script type="module" src="./ai.js"></script>
+diff --git a/recipes.js b/recipes.js
+new file mode 100644
+index 0000000..dbabd2d
+--- /dev/null
++++ b/recipes.js
+@@ -0,0 +1,115 @@
++'use strict';
++const recipeUI={fit:true,meals:4,rated:false,minStars:0,more:false,f:{q:'',category:'',food_group:'',min_rating:'',sort:'fit'},list:[],total:0,offset:0,key:null,run:0};
++const RECIPE_API='https://myplate.food/api/v1/recipes',RECIPE_PAGE=9;
++// Held in memory only: the free API does not allow copying its catalog into storage.
++const recipeCache=new Map();
++function mealGoal(){
++  const g=dailyMacroGoals();
++  return g&&Object.fromEntries(Object.entries(g).map(([k,v])=>[k,Math.round(v/recipeUI.meals)]));
++}
++const portions=(r,g)=>g?Math.max(1,Math.min(4,Math.round(g.calories/Math.max(r.calories,1)))):1;
++const fitGap=(r,g)=>['calories','protein','carbs','fat'].reduce((s,k,i)=>s+[2,3,1,1][i]*Math.abs(r[k]*portions(r,g)-g[k])/Math.max(g[k],1),0);
++const stars=id=>state.recipeRatings?.[id]?.stars||0;
++function recipeParams(){
++  const u=recipeUI,g=mealGoal(),p=new URLSearchParams({limit:RECIPE_PAGE,offset:u.offset});
++  for(const k of ['q','category','food_group','min_rating'])if(u.f[k])p.set(k,u.f[k]);
++  if(u.fit&&g){p.set('max_calories',Math.round(g.calories*1.15));if(!u.f.food_group)p.set('food_group','protein-foods');}
++  return p.toString();
++}
++const recipeKey=()=>recipeUI.rated?'rated:'+Object.keys(state.recipeRatings||{}).filter(stars).join():recipeParams();
++async function recipeJSON(url){
++  if(!recipeCache.has(url)){
++    const res=await fetch(url);
++    if(!res.ok)throw Error(res.status===429?'Recipe limit reached for now. Wait a minute and try again.':'The recipe service did not respond. Try again.');
++    recipeCache.set(url,await res.json());
++  }
++  return recipeCache.get(url);
++}
++async function recipeDetail(slug){
++  const d=await recipeJSON(RECIPE_API+'/'+encodeURIComponent(slug));
++  const n=key=>Math.round(d.nutrition?.find(v=>v.key===key)?.amount||0);
++  return {...d,id:d.slug,calories:n('total_calories'),protein:n('protein'),carbs:n('carbohydrates'),fat:n('total_fat')};
++}
++async function loadRecipes(box,append){
++  const u=recipeUI,run=++u.run;
++  if(!append)u.offset=0;
++  const key=recipeKey();
++  if(!append)box.replaceChildren(el('p','Finding recipes…',null,'inline-status'));
++  try{
++    let slugs,total;
++    if(u.rated){slugs=Object.keys(state.recipeRatings||{}).filter(stars).slice(0,RECIPE_PAGE);total=slugs.length;}
++    else{const data=await recipeJSON(RECIPE_API+'?'+recipeParams());slugs=data.results.map(r=>r.slug);total=data.total;}
++    const found=await Promise.all(slugs.map(recipeDetail));
++    if(run!==u.run)return;
++    u.list=append?[...u.list,...found]:found;u.total=total;u.key=key;
++    drawRecipes(box);
++  }catch(e){if(run===u.run){u.key=null;box.replaceChildren(el('p',e.message,null,'card'));}}
++}
++function drawRecipes(box){
++  const u=recipeUI,g=mealGoal();box.replaceChildren();
++  const list=u.list.filter(r=>stars(r.id)>=u.minStars);
++  if(u.f.sort==='fit'&&g)list.sort((a,b)=>fitGap(a,g)-fitGap(b,g));
++  if(u.f.sort==='protein')list.sort((a,b)=>b.protein-a.protein);
++  if(u.f.sort==='rating')list.sort((a,b)=>b.rating.value-a.rating.value);
++  if(!list.length)el('p',u.rated?'No rated recipes match.':'No recipes match. Uncheck “Fits my macros” or clear a filter.',box,'card');
++  const grid=el('div',null,box,'recipe-grid');
++  for(const r of list){
++    const c=el('article',null,grid,'recipe');
++    const img=el('img',null,c);img.src=r.image_url;img.alt=r.name;img.loading='lazy';
++    const body=el('div',null,c,'recipe-body');
++    el('h3',r.name,body);
++    el('p',[r.yield,r.serving_size&&'serving: '+r.serving_size,r.rating?.value&&'USDA site rating '+r.rating.value.toFixed(1)+'/5'].filter(Boolean).join(', '),body,'recipe-meta');
++    el('p',r.description,body,'recipe-about');
++    const macros=el('dl',null,body);
++    for(const [k,label,unit] of [['calories','kcal',''],['protein','Protein','g'],['carbs','Carbs','g'],['fat','Fat','g']]){
++      const d=el('div',null,macros);el('dt',label,d);el('dd',r[k]+unit,d);
++    }
++    if(g){const n=portions(r,g);el('p',n+(n>1?' servings':' serving')+' for one meal: '+r.calories*n+' kcal, '+r.protein*n+' g protein',body,'recipe-meta');}
++    const more=el('details',null,body);el('summary','View recipe',more);
++    const items=el('ul',null,more);
++    for(const i of r.ingredients||[])el('li',i.text+(i.note?' ('+i.note+')':''),items);
++    el('p',r.directions,more);el('p',r.source,more,'recipe-meta');
++    const rate=el('div',null,body,'recipe-stars');
++    for(let n=1;n<=5;n++){
++      const b=button(n<=stars(r.id)?'★':'☆',rate,()=>{
++        (state.recipeRatings||={})[r.id]={stars:stars(r.id)===n?0:n,at:Date.now()};
++        persist();drawRecipes(box);
++      });
++      b.setAttribute('aria-label','Rate '+n+' of 5');
++    }
++  }
++  if(!u.rated&&u.offset+RECIPE_PAGE<u.total)button('Show more',box,()=>{u.offset+=RECIPE_PAGE;loadRecipes(box,true);},'section-gap');
++  const credit=el('a','USDA MyPlate Kitchen recipes via myplate.food. Macros are estimates.',box,'recipe-credit');credit.href='https://myplate.food/recipes';credit.target='_blank';credit.rel='noopener';
++}
++function recipesPage(){
++  const u=recipeUI,g=mealGoal();
++  hero('EAT FOR YOUR PLAN','Recipes','USDA recipes, matched to your macros.');
++  const panel=card($('view'),null,'recipe-filters'),results=el('div',null,$('view'));
++  const reload=()=>loadRecipes(results),redraw=()=>render();
++  const search=el('form',null,panel,'recipe-search');
++  const q=el('input',null,search);q.type='search';q.placeholder='Search recipes';q.value=u.f.q;q.setAttribute('aria-label','Search recipes');
++  el('button','Search',search,'primary');
++  search.onsubmit=e=>{e.preventDefault();u.f.q=q.value.trim();u.rated=false;reload();};
++  const chips=el('div',null,panel,'recipe-chips');
++  const chip=(label,on,toggle)=>{const b=button(label,chips,()=>{toggle(!on);redraw();},on?'on':'');b.setAttribute('aria-pressed',on);return b;};
++  chip('Fits my macros',u.fit&&!!g,v=>u.fit=v).disabled=!g;
++  for(const [label,k,v] of [['High protein','sort','protein'],['Main dish','category','Main dish'],['Salad','category','Salad'],['Soup','category','Soup']])
++    chip(label,u.f[k]===v,on=>u.f[k]=on?v:k==='sort'?'fit':'');
++  chip('My rated',u.rated,v=>u.rated=v);
++  button(u.more?'Fewer filters':'More filters',chips,()=>{u.more=!u.more;redraw();});
++  if(u.more){
++    const grid=el('div',null,panel,'field-grid');
++    const select=(label,value,options,set)=>{
++      const wrap=el('label',label,grid),s=el('select',null,wrap);
++      for(const [v,t] of options){const o=el('option',t,s);o.value=v;}
++      s.value=value;s.onchange=()=>{set(s.value);redraw();};
++    };
++    select('Food group',u.f.food_group,[['','Any'],['protein-foods','Protein'],['vegetables','Vegetables'],['grains','Grains'],['fruits','Fruit'],['dairy','Dairy']],v=>u.f.food_group=v);
++    select('Recipe rating',u.f.min_rating,[['','Any'],['3','3+'],['4','4+']],v=>u.f.min_rating=v);
++    select('Sort by',u.f.sort,[['fit','Best macro fit'],['protein','Most protein'],['rating','Top rated']],v=>u.f.sort=v);
++    select('Your rating',String(u.minStars),[['0','Any'],['3','3+ stars'],['4','4+ stars'],['5','5 stars']],v=>u.minStars=+v);
++    select('Meals per day',String(u.meals),[3,4,5,6].map(n=>[String(n),String(n)]),v=>u.meals=+v);
++  }
++  el('p',g?'Per meal target: '+g.calories+' kcal, '+g.protein+' g protein, '+g.carbs+' g carbs, '+g.fat+' g fat.':'Set up your calorie plan on the Body tab to match recipes to your macros.',panel,'recipe-meta');
++  if(u.key===recipeKey())drawRecipes(results);else reload();
++}
+diff --git a/style.css b/style.css
+index 713d763..4b46c96 100644
+--- a/style.css
++++ b/style.css
+@@ -174,3 +174,21 @@ button.is-saved:disabled{opacity:.58;background:var(--card2);border-color:var(--
+ .activity-editor summary{cursor:pointer;color:var(--gold);font-size:.9rem;font-weight:650}
+ .activity-editor details button{display:block;width:100%;margin-top:6px}
+ .activity-editor button[aria-pressed=true]{background:var(--gold);color:var(--dark)}
++
++/* Recipes */
++.recipe-filters{display:grid;gap:12px;margin-bottom:14px}
++.recipe-search{display:flex;gap:8px}.recipe-search input{flex:1;min-width:0}
++.recipe-chips{display:flex;flex-wrap:wrap;gap:8px}
++.recipe-chips button.on{background:var(--gold);border-color:var(--gold);color:var(--dark);font-weight:650}
++.recipe-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px}
++.recipe{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden;display:flex;flex-direction:column}
++.recipe>img{width:100%;aspect-ratio:4/3;object-fit:cover;background:var(--card2)}
++.recipe-body{padding:14px;display:grid;gap:8px}.recipe-body h3,.recipe-body p,.recipe dl,.recipe dd{margin:0}
++.recipe-meta{color:var(--mut);font-size:.82rem}
++.recipe-about{font-size:.9rem;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
++.recipe dl{display:grid;grid-template-columns:repeat(4,1fr);background:var(--card2);border-radius:10px;padding:8px;text-align:center}
++.recipe dt{color:var(--mut);font-size:.72rem}.recipe dd{font-weight:700}
++.recipe-stars button{background:none;border:0;padding:4px 6px;color:var(--gold);font-size:1.3rem}
++.recipe a,.recipe-credit{color:var(--gold)}.recipe-credit{display:block;margin-top:14px;font-size:.8rem}
++@media(max-width:820px){#navigation{grid-template-columns:repeat(6,minmax(0,1fr))}}
++.recipe summary{cursor:pointer;color:var(--gold)}.recipe ul{padding-left:18px}.recipe details{font-size:.9rem}
+diff --git a/sw.js b/sw.js
+index 11165d9..d610aa6 100644
+--- a/sw.js
++++ b/sw.js
+@@ -1,5 +1,5 @@
+-const CACHE = 'lifting-tracker-v24';
+-const FILES = ['./','./index.html','./style.css','./data.js','./foods.json','./plan.js','./app.js','./photos.js','./sync.js','./ai.js','./firebase-config.js','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
++const CACHE = 'lifting-tracker-v25';
++const FILES = ['./','./index.html','./style.css','./data.js','./foods.json','./plan.js','./app.js','./recipes.js','./photos.js','./sync.js','./ai.js','./firebase-config.js','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
+ self.addEventListener('install', event => event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(FILES)).then(() => self.skipWaiting())));
+ self.addEventListener('activate', event => event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key !== CACHE).map(key => caches.delete(key)))).then(() => self.clients.claim())));
+ self.addEventListener('fetch', event => {
