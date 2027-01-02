@@ -2288,31 +2288,43 @@ function parseDay(text,label){
 }
 function starterPlan([frequency,equipment,goal,length,sports]){
   const count=frequency+2;
-  const moves=equipment===0?
-    ['Leg press',flat,'Seated cable row',RDL,'Machine shoulder press','Lat pulldown','Hack squat','Seated hamstring curl','Incline machine press','Chest-supported row','Cable curl','Machine calf raise','Cable triceps extension','Leg extension','Cable lateral raise','Reverse pec deck','Pec deck','Machine hip thrust','Hammer curl','Overhead cable extension']:
-    ['Goblet squat','Dumbbell floor press','One-arm dumbbell row','Dumbbell Romanian deadlift','Dumbbell shoulder press','Dumbbell pullover','Dumbbell reverse lunge','Dumbbell sumo squat','Close-grip dumbbell press','Bent-over dumbbell row','Dumbbell curl','Dumbbell calf raise','Dumbbell triceps extension','Dumbbell split squat','Dumbbell lateral raise','Dumbbell reverse fly','Dumbbell floor fly','Dumbbell hip thrust','Dumbbell hammer curl','Dumbbell kickback'];
+  // Use the original program, never another user's saved edits or working weights.
+  const {Mon:[,press],Tue:[,pull],Wed:[,legs],Fri:[,upper],Sat:[,lower]}=DEFAULT_PROGRAM;
+  const [bench,incline,raises,triceps]=press;
+  const [pulldown,sagittal,flared,curl]=pull;
+  const [squat,hinge,extensions,curls]=legs;
+  const [volumeBench,volumeIncline,,,,overhead]=upper;
+  const upperA=[bench,pulldown,incline,sagittal,raises,triceps,curl];
+  const upperB=[volumeBench,flared,overhead,volumeIncline,pulldown,curl,triceps];
   const layouts=[
-    [[0,'Full Body A',[0,1,2,3,10,11]],[3,'Full Body B',[6,4,5,17,12,9]]],
-    [[0,'Full Body A',[0,1,2,3,10,11]],[2,'Full Body B',[6,4,5,7,12,15]],[4,'Full Body C',[3,8,9,0,14,10]]],
-    [[0,'Upper A',[1,2,4,5,10,12]],[1,'Lower A',[0,3,7,11,13,17]],[3,'Upper B',[8,9,5,4,14,18]],[4,'Lower B',[6,17,13,11,3,7]]],
-    [[0,'Push',[1,4,14,12,16,19]],[1,'Pull',[2,5,15,10,9,18]],[2,'Legs',[0,3,7,11,13,17]],[4,'Upper',[8,9,4,5,10,12]],[5,'Lower',[6,17,13,11,3,7]]]
+    [[0,'Full Body A',[squat,bench,pulldown,curls,raises,triceps]],
+     [3,'Full Body B',[hinge,volumeIncline,sagittal,extensions,overhead,curl]]],
+    [[0,'Upper A',upperA],[2,'Lower',legs],[4,'Upper B',upperB]],
+    [[0,'Upper A',upperA],[1,'Lower A',legs],[3,'Upper B',upperB],[4,'Lower B',lower]],
+    [[0,'Push',press],[1,'Pull',pull],[2,'Legs',legs],[4,'Upper',upper],[5,'Lower',lower]]
   ];
+  const substitutions=new Map([
+    [bench,'Dumbbell floor press'],[incline,'Incline dumbbell press'],
+    [raises,'Dumbbell lateral raise'],[triceps,'Dumbbell triceps extension'],
+    [pulldown,'Dumbbell pullover'],[sagittal,'One-arm dumbbell row'],
+    [flared,'Dumbbell flared row'],[curl,'Dumbbell curl'],
+    [squat,'Goblet squat'],[hinge,'Dumbbell Romanian deadlift'],
+    [extensions,'Dumbbell split squat'],[curls,'Dumbbell single-leg Romanian deadlift'],
+    [overhead,'Dumbbell shoulder press']
+  ].map(([exercise,name])=>[exercise.n,name]));
   const plan={};
-  for(const [dayIndex,title,ids] of layouts[frequency]){
-    const exercises=ids.slice(0,4+length).map((id,index)=>{
-      const compound=[0,1,2,3,4,6,8,9,17].includes(id)||(equipment===0?id===5:[7,13].includes(id));
-      const main=compound&&index<2;
-      const sets=length>0&&sports!==2&&(goal===1||goal===2?index<3:main)?3:2;
-      const reps=!compound?'10-15':goal===0?(main?'5-8':'8-10'):goal===3?'8-10':'8-12';
-      return {n:moves[id],s:Array.from({length:sets},()=>({w:null,r:reps}))};
-    });
-    plan[WEEK[dayIndex]]=[title,exercises];
+  for(const [dayIndex,title,exercises] of layouts[frequency]){
+    // Keep the original top and back-off sets together when shortening a session.
+    const limit=[3,5,exercises.length][length];
+    plan[WEEK[dayIndex]]=[title,exercises.slice(0,limit).map(({n,s})=>({
+      n:equipment===1?substitutions.get(n):n,s:s.map(({r})=>({w:null,r}))
+    }))];
   }
   const carbs=sports===2?55:sports===1||count>=4?50:45;
   const protein=20;
   const fat=100-carbs-protein;
   const macros=carbs+'% carbs · '+protein+'% protein · '+fat+'% fat';
-  const description=count===5?'Push/Pull/Legs/Upper/Lower · 5 days':count===4?'Upper/Lower · 4 days':'Full Body · '+count+' days';
+  const description=count===5?'Push/Pull/Legs/Upper/Lower · 5 days':count===4?'Upper/Lower · 4 days':count===3?'Upper/Lower/Upper · 3 days':'Full Body · 2 days';
   return {plan,macros,description};
 }
 function splitDay(parent,dayCode,name,prefix){
