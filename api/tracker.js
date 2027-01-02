@@ -54,7 +54,7 @@ function template(){
   };
   const dash=id('Dashboard');
   requests.push(
-    write(dash,0,0,[['Lift','Best e1RM','Best Top Set','Weekly Volume'],...lifts.map(summary)]),
+    write(dash,0,0,[['Lift','Best e1RM','Best Top Set','Weekly Volume'],...lifts.filter(tab=>tab!==RDL).map(summary)]),
     write(dash,6,0,[
       ['Current BW','=IFERROR(INDEX(FILTER(Nutrition!B2:B,ISNUMBER(Nutrition!B2:B)),COUNT(Nutrition!B2:B)),"")'],
       ['3 Lift Total','=B2+B4+B5'],
