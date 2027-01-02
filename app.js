@@ -1408,7 +1408,7 @@ function chart(parent,points,byDate=false) {
   const line=document.createElementNS(svg.namespaceURI,'polyline');
   line.setAttribute('points',points.map((p,i)=>(8+position(p,i)*(w-16))+','+(hi===lo?h/2:h-8-(p.value-lo)/(hi-lo)*(h-16))).join(' '));
   line.setAttribute('fill','none');line.setAttribute('stroke','#ffd66e');line.setAttribute('stroke-width','3');line.setAttribute('stroke-linejoin','round');svg.append(line);parent.append(svg);
-  el('p',displayDate(points[0].date)+' – '+displayDate(points.at(-1).date)+' · '+lo+'–'+hi+' lb',parent,'muted');
+  el('p',displayDate(points[0].date)+' – '+displayDate(points.at(-1).date)+(byDate?' · Range ':' · ')+lo+'–'+hi+' lb',parent,'muted');
 }
 // Calorie and macro plan (pounds). The maths lives in plan.js.
 const bmiOf=(lb,inches)=>703*lb/(inches*inches);
@@ -1737,7 +1737,7 @@ async function loadSheetHistory(draw,quiet){
   if(!quiet&&!await ensureGoogle()){tell('Connect Google Sheets first.');return;}
   sheetHistoryLoaded=true;
   try{
-    const sheetId=state.settings.sheetId, p=await locate(await openBook(),'Nutrition');
+    const owner=state,sheetId=state.settings.sheetId, p=await locate(await openBook('UNFORMATTED_VALUE'),'Nutrition');
     if(!p||p.cols.weight===undefined||p.cols.date===undefined){tell('No date and weight columns found on a Nutrition tab.');return;}
     const kg=/kg/i.test(String(p.grid[p.header]?.[p.cols.weight]??'')), today=localDate(), found={};
     for(const r of p.grid.slice(p.header+1)){
@@ -1746,9 +1746,9 @@ async function loadSheetHistory(draw,quiet){
       const entry={};
       if(w>0)entry.weight=kg?Math.round(w*22.0462)/10:w;
       if(c>0)entry.calories=c;
-      if(Object.keys(entry).length)found[date]=entry;
+      if(Object.keys(entry).length)found[date]={...found[date],...entry};
     }
-    if(sheetId!==state.settings.sheetId)return;
+    if(owner!==state||sheetId!==state.settings.sheetId)return;
     state.sheetHistory=found;await persist();draw();tell('Sheet history loaded.');
   }catch(e){tell('Could not read your sheet. '+e.message);}
 }
@@ -1776,8 +1776,17 @@ function bodyweightGraph(stack){
     stats.replaceChildren();
     const last=points.at(-1);
     if(last){
-      el('div',last.value+' lb',stats,'stat');
-      el('p','Latest weigh-in · '+displayDate(last.date),stats,'muted');
+      const start=Date.parse(last.date)-6*86400000;
+      const recent=points.filter(p=>Date.parse(p.date)>=start);
+      const average=recent.reduce((sum,p)=>sum+p.value,0)/recent.length;
+      if(recent.length>=2){
+        el('div',average.toFixed(1)+' lb',stats,'stat');
+        el('p','7-day average · '+recent.length+' weigh-ins through '+displayDate(last.date),stats,'muted');
+        el('p','Latest weigh-in · '+last.value+' lb on '+displayDate(last.date),stats,'muted');
+      }else{
+        el('div',last.value+' lb',stats,'stat');
+        el('p','Latest weigh-in · '+displayDate(last.date),stats,'muted');
+      }
     }
     if(points.length<2)el('p',last?'Log one more day to see your trend.':'Log your weight on two dates in Body to see your trend.',stats,'muted');
     else chart(stats,points,true);
@@ -1785,7 +1794,7 @@ function bodyweightGraph(stack){
   draw();
   if(state.settings.sheetId){
     button('Refresh from my sheet',panel,()=>loadSheetHistory(draw),'section-gap');
-    if(!sheetHistoryLoaded&&accessToken&&Date.now()<tokenExpires)loadSheetHistory(draw,true);
+    if(accessToken&&Date.now()<tokenExpires)loadSheetHistory(draw,true);
   }
 }
 function progress() {
