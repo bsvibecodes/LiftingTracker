@@ -1291,12 +1291,14 @@ document.addEventListener('visibilitychange',()=>{
 window.addEventListener('pagehide',()=>{closePhotoWall();if(page==='Photos'){page='Progress';render();}});
 $('auth-btn')?.addEventListener('click',()=>{if(page==='Photos'){closePhotoWall();page='Progress';render();}},{capture:true});
 
-function chart(parent,points) {
+function chart(parent,points,byDate=false) {
   if(points.length<2){el('p','Log at least two dates to see a chart.',parent,'muted');return;}
   const values=points.map(p=>p.value),lo=Math.min(...values),hi=Math.max(...values),w=600,h=120;
-  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 '+w+' '+h);svg.setAttribute('class','chart');svg.setAttribute('role','img');svg.setAttribute('aria-label','Trend over time');
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 '+w+' '+h);svg.setAttribute('class','chart');svg.setAttribute('role','img');svg.setAttribute('aria-label',byDate?'Bodyweight in pounds over time':'Trend over time');
+  const start=Date.parse(points[0].date),span=Date.parse(points.at(-1).date)-start;
+  const position=(p,i)=>byDate&&span>0?(Date.parse(p.date)-start)/span:i/(points.length-1);
   const line=document.createElementNS(svg.namespaceURI,'polyline');
-  line.setAttribute('points',points.map((p,i)=>(8+i*(w-16)/(points.length-1))+','+(h-8-(p.value-lo)/(hi-lo||1)*(h-16))).join(' '));
+  line.setAttribute('points',points.map((p,i)=>(8+position(p,i)*(w-16))+','+(hi===lo?h/2:h-8-(p.value-lo)/(hi-lo)*(h-16))).join(' '));
   line.setAttribute('fill','none');line.setAttribute('stroke','#ffd66e');line.setAttribute('stroke-width','3');line.setAttribute('stroke-linejoin','round');svg.append(line);parent.append(svg);
   el('p',displayDate(points[0].date)+' – '+displayDate(points.at(-1).date)+' · '+lo+'–'+hi+' lb',parent,'muted');
 }
@@ -1654,8 +1656,32 @@ function liftTrend(records,lift,paused){
   }
   return Object.entries(by).sort(([a],[b])=>a.localeCompare(b)).map(([date,value])=>({date,value}));
 }
+function bodyweightGraph(stack){
+  const panel=card(stack,'Bodyweight');
+  const stats=el('div',null,panel);
+  function draw(){
+    const today=localDate();
+    const points=Object.entries(history())
+      .map(([date,row])=>({date,value:Number(row.weight)}))
+      .filter(p=>p.date<=today&&Number.isFinite(Date.parse(p.date))&&Number.isFinite(p.value)&&p.value>0)
+      .sort((a,b)=>a.date.localeCompare(b.date));
+    stats.replaceChildren();
+    const last=points.at(-1);
+    if(last){
+      el('div',last.value+' lb',stats,'stat');
+      el('p','Latest weigh-in · '+displayDate(last.date),stats,'muted');
+    }
+    if(points.length<2)el('p',last?'Log one more day to see your trend.':'Log your weight on two dates in Body to see your trend.',stats,'muted');
+    else chart(stats,points,true);
+  }
+  draw();
+  if(state.settings.sheetId){
+    button('Refresh from my sheet',panel,()=>loadSheetHistory(draw),'section-gap');
+    if(!sheetHistoryLoaded&&accessToken&&Date.now()<tokenExpires)loadSheetHistory(draw,true);
+  }
+}
 function progress() {
-  hero('LIFTING TRENDS','Progress','Estimated one-rep maximums from your logged sets.');
+  hero('LIFTING TRENDS','Progress','Estimated one-rep maximums and bodyweight over time.');
   const stack=el('div',null,$('view'),'stack');
   const records=allRecords();
   for(const lift of LIFTS){
@@ -1689,6 +1715,7 @@ function progress() {
     }
     draw(!!switches&&((bench?benchView:deadliftView)??(!normal.length&&alternate.length>0)));
   }
+  bodyweightGraph(stack);
   progressPhotos(stack);
 }
 function historyPage() {
