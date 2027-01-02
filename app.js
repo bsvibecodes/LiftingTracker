@@ -3018,12 +3018,15 @@ async function start(){
     applyProgram();
     const todayCode=WEEK[(new Date().getDay()+6)%7];if(P[todayCode])day=todayCode;
     initExtras();restoreScan();if(!scan)chooseLanding();
-    if(new URLSearchParams(location.search).has('billing')){
+    const billing=new URLSearchParams(location.search).get('billing');
+    if(billing){
       window.history.replaceState(null,'',location.pathname);
       page='Body';nutritionView='Diary';
     }
     render();
     if(scan)$('meal-scan-heading')?.scrollIntoView({block:'center'});
+    if(billing==='success')notify('Checkout complete. Your scan allowance shows under Add food.');
+    if(billing==='cancel')notify('Checkout canceled. You were not charged.');
     loadGoogle().catch(()=>{});
     window.workspaceReady=true;
     window.dispatchEvent(new Event('workspace-ready'));

@@ -1,5 +1,6 @@
 {
   "private": true,
+  "engines": { "node": "24.x" },
   "scripts": {
     "build": "node build.cjs",
     "test": "node build.cjs && node workspace.test.cjs && node smoke.cjs && node --test scans.test.cjs"
