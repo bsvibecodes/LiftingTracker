@@ -168,10 +168,11 @@ async function loadRecipes(box,append){
       const results=await Promise.allSettled(slugs.map(recipeDetail));
       return {total,found:results.filter(r=>r.status==='fulfilled').map(r=>r.value),failed:results.find(r=>r.status==='rejected')?.reason};
     };
+    if(!append&&pref('customRecipes',[]).length){u.list=[];drawRecipes(box);}
     const [a,b]=await Promise.allSettled([mine(),mealRecipes()]);
     if(run!==u.run)return;
     const found=[...(a.value?.found||[]),...(b.value||[])],failed=a.reason||a.value?.failed||b.reason;
-    if(failed&&!found.length)throw failed;
+    if(failed&&!found.length&&!pref('customRecipes',[]).length)throw failed;
     u.list=append?[...u.list,...found]:found;u.total=a.value?.total||0;u.key=failed?null:key;
     drawRecipes(box);
     if(failed)el('p',failed.message,box,'card');

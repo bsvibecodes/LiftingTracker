@@ -6,7 +6,6 @@ function remember(key,value){(state.preferences||={})[key]={at:Date.now(),value}
 function initExtras(){
   restSeconds=pref('rest',240);
   Object.assign(recipeUI,pref('filters',{}));
-  mealSlot=meals[[6,11,16,21].filter(h=>new Date().getHours()>=h).length%4];
   if(new Date().getHours()<11)mealSlot='Breakfast';else mealSlot=new Date().getHours()<16?'Lunch':new Date().getHours()<21?'Dinner':'Snacks';
 }
 function pick(parent,label,options,value,change){
@@ -49,7 +48,7 @@ function arrange(plan,s){
   }).sort((a,b)=>rank(a)-rank(b));
 }
 function priorSets(name,mode,before){
-  const rows=allRecords().filter(x=>x.date<before&&x.n===name&&(x.mode||'lb')===(mode||'lb')).sort((a,b)=>b.date.localeCompare(a.date));
+  const rows=allRecords().filter(x=>x.date<before&&(x.paused?pb:x.n)===name&&(x.mode||'lb')===(mode||'lb')).sort((a,b)=>b.date.localeCompare(a.date));
   return rows.filter(x=>x.date===rows[0]?.date).flatMap(x=>Array(Math.min(100,x.count||1)).fill(x));
 }
 function exerciseTools(c,hd,s,ex,index,plan,name,past){
@@ -122,13 +121,13 @@ function floatingTimer(now,running){
   const time=$('elapsed');
   if(time)time.textContent=clock(Math.max(0,Math.floor(((+time.dataset.end||now)-time.dataset.start)/1000)));
   let dock=$('rest-dock');
-  if(!running){dock?.remove();return;}
+  if(!running&&!timerEnd){dock?.remove();return;}
   if(!dock){
     dock=strip(document.body);dock.id='rest-dock';el('strong','',dock);
-    button('+30s',dock,()=>{timerEnd+=30000;});
+    button('+30s',dock,()=>{timerEnd=Math.max(Date.now(),timerEnd)+30000;});
     button('Stop',dock,()=>{timerEnd=0;stopAlarm();updateTimer();});
   }
-  dock.firstChild.textContent='Rest '+clock(Math.ceil((timerEnd-now)/1000));
+  dock.firstChild.textContent=running?'Rest '+clock(Math.ceil((timerEnd-now)/1000)):'Rest complete';
 }
 
 function offsetDate(iso,n){const d=new Date(iso+'T12:00:00');d.setDate(d.getDate()+n);return localDate(d);}
@@ -200,7 +199,7 @@ function diaryPanel(when,food){
   }
   const quick=disclosure(c,'Recent foods, favorites & saved meals');
   if(previousDay.length)button('Copy previous day’s foods',quick,()=>diaryChange(when,previousDay));
-  const recent=Object.keys(state.body).sort().reverse().flatMap(d=>state.body[d].foods||[]);
+  const recent=Object.keys(state.body).sort().reverse().flatMap(d=>[...(state.body[d].foods||[])].reverse());
   for(const [title,list] of [['Favorites',fav],['Recent',Array.from(new Map(recent.map(x=>[x.name,x.name])).keys()).slice(0,10).map(n=>recent.find(x=>x.name===n))]]){
     if(list.length)el('h3',title,quick);
     for(const item of list)button('+ '+item.name,quick,()=>diaryChange(when,[{...item,meal:mealSlot}]));
@@ -253,7 +252,7 @@ function copyWorkout(rows){
   const target=P[dayCode]?dayCode:day;
   const key=dest+'_'+target+(activeSplitId()?'_split'+activeSplitId():'');
   const old=state.sessions[key];
-  if(old&&(Object.values(old.sets).some(x=>x.done||x.r!=='')||old.variants.once||old.variants.layout?.copy))return notify('This workout already has entries. Choose an empty date.');
+  if(old&&(Object.values(old.sets).some(x=>x.done||x.r!==''||x.memo||x.rir!=null||x.at)||old.variants.once||old.variants.layout?.copy))return notify('This workout already has entries. Choose an empty date.');
   const copy=[];
   for(const [n,sets] of groupRows(rows,x=>x.paused?pb:x.n)){
     const ex={n,s:sets.flatMap(x=>Array.from({length:x.count||1},()=>({r:String(x.r),copyWeight:x.w,copyReps:x.r})))};
@@ -291,7 +290,7 @@ function historyPage(){
       }update();
     }
     for(const [d,rows] of dates){
-      const names=groupRows(rows,x=>x.n),pr=rows.filter(x=>x.record).length;
+      const names=groupRows(rows,x=>x.paused?pb:x.n),pr=rows.filter(x=>x.record).length;
       const box=disclosure(out,displayDate(d)+' · '+[...new Set(rows.map(splitNameFor))].join(', ')+' · '+names.size+' exercises · '+setCount(rows)+' sets'+sessionLength(d)+(pr?' · '+pr+' PR':''));box.dataset.date=d;
       button('Duplicate as draft',box,()=>copyWorkout(rows));
       for(const [n,sets] of names){
@@ -300,7 +299,7 @@ function historyPage(){
           const row=strip(box);el('span',setWeightLabel(x)+' × '+x.r+(x.count>1?' · '+x.count+' sets':'')+(x.record?' · PR':'')+(x.rir!=null?' · '+x.rir+' RIR':'')+(x.memo?' · '+x.memo:''),row);
           if(x.synced||x.imported){el('small','Read-only · '+(x.synced?'Sheets':'Import'),row,'muted');continue;}
           const edit=disclosure(row,'Edit'),w=field(edit,'Weight','number',x.w),r=field(edit,'Reps','number',x.r);
-          w.disabled=x.mode==='bw';w.step='any';w.min=r.min=0;w.required=r.required=true;
+          w.disabled=x.mode==='bw';w.step='any';w.min=0;r.min=1;w.required=r.required=true;
           function apply(remove){
             const live=Object.values(state.sessions).flatMap(s=>Object.values(s.sets)).find(v=>v.id===x.id);
             if(!live||live.synced||live.at!==x.at)return notify('Entry changed. Reopen History.');
@@ -354,7 +353,7 @@ function inRange(d){return !spanDays||d>=daysAgo(spanDays-1);}
 function insights(stack){
   const ranges={'1M':30,'3M':90,'6M':180,'1Y':365,All:0};
   tabs(stack,Object.keys(ranges),Object.keys(ranges).find(k=>ranges[k]===spanDays),v=>{spanDays=ranges[v];render();});
-  const all=allRecords(),rows=all.filter(x=>inRange(x.date)),names=[...new Set(rows.map(x=>x.n))].sort();
+  const all=allRecords().map(x=>x.paused?{...x,n:pb}:x),rows=all.filter(x=>inRange(x.date)),names=[...new Set(rows.map(x=>x.n))].sort();
   const panel=card(stack,'Exercise records');
   if(!names.length)el('p','Log a set or widen your range to compare records.',panel);
   else{
@@ -438,7 +437,10 @@ function buildDays(inputs){
         button('Remove',head,()=>{lines.splice(i,1);sync();draw();});
         const groups=['Chest','Back','Shoulders','Biceps','Triceps','Quads','Posterior chain','Calves','Core','Other'];
         const musclePick=pick(item,'Primary muscle',groups,muscle(line.name),v=>{if(line.name.trim())remember('muscles',{...pref('muscles',{}),[line.name.trim()]:v});});
-        input.onchange=()=>musclePick.value=muscle(line.name);
+        const alternative=field(item,'Preferred substitute (optional)','text',pref('alternatives',{})[line.name]||'');
+        alternative.setAttribute('list',choices.id);
+        alternative.onchange=()=>{if(line.name.trim())remember('alternatives',{...pref('alternatives',{}),[line.name.trim()]:alternative.value.trim()});};
+        input.onchange=()=>{musclePick.value=muscle(line.name);alternative.value=pref('alternatives',{})[line.name]||'';};
         line.groups.forEach((g,j)=>{
           const row=strip(item),count=field(row,'Sets','number',g.count),reps=field(row,'Rep range','text',g.reps);
           count.min=1;count.max=99;count.oninput=reps.oninput=()=>{g.count=count.value;g.reps=reps.value;sync();};

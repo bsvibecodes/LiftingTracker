@@ -374,7 +374,7 @@ function accessoryEditor(s,base){
   const heading=el('h2',base?'Substitute exercise':'Add exercise',form);
   heading.id='once-heading';d.setAttribute('aria-labelledby',heading.id);
   el('p',(base?'Replacing '+variantName(base,s)+' · ':'')+displayDate(s.date)+' only · Accessories',form,'muted');
-  const input=field(form,'Exercise name','text','');
+  const input=field(form,'Exercise name','text',base?pref('alternatives',{})[base.n]||'':'');
   input.required=true;input.maxLength=80;input.placeholder='Pull-ups';
   const list=el('datalist',null,form);list.id='once-names';input.setAttribute('list',list.id);
   const norm=n=>n.toLowerCase().replace(/[\s\-_.]+/g,'');
@@ -507,7 +507,7 @@ function train() {
       const row=el('div',null,rows,'set-row');
       el('span','Set '+(i+1),row,'set-label');
       const w=field(row,item?.mode==='plus'?'Added lb':item?.mode==='bw'?'Weight':'Pounds','number',x.w);w.min='0';w.step='0.5';w.inputMode='decimal';
-      const r=field(row,'Reps','number',x.r);r.min='0';r.step='1';r.placeholder=target.r;r.inputMode='numeric';
+      const r=field(row,'Reps','number',x.r);r.min='1';r.step='1';r.placeholder=target.r;r.inputMode='numeric';
       w.disabled=r.disabled=!!x.synced;
       if(item?.mode==='bw'){w.type='text';w.value='BW';w.disabled=true;}
       if(item)r.min='1';
@@ -515,10 +515,11 @@ function train() {
         if(item && !x.done && (+r.value<1 || (item.mode==='plus' && !(+w.value>0)))){
           notify('Enter positive reps and any added weight.');return;
         }
-        if(!x.done && (r.value==='' || !Number.isInteger(+r.value) || +r.value<0 || (item?.mode!=='bw' && (w.value==='' || !Number.isFinite(+w.value) || +w.value<0)))) {
+        if(!x.done && (r.value==='' || !Number.isInteger(+r.value) || +r.value<1 || (item?.mode!=='bw' && (w.value==='' || !Number.isFinite(+w.value) || +w.value<0)))) {
           notify('Enter a valid weight and rep count first.');r.focus();return;
         }
         x.w=item?.mode==='bw'?0:+w.value;x.r=+r.value;x.done=!x.done;x.at=Date.now();
+        if(!x.done){x.record=false;if(s.variants.layout){s.variants.layout.end=0;s.variants.layout.at=Date.now();}}
         if(x.done){x.splitLabel=P[day][0];renewOnSave();completed(s,x,plan);}
         persist(); if(x.done){armAlarm();timerEnd=Date.now()+restSeconds*1000;notify(x.record?'Personal record · '+name+' · '+setWeightLabel(x)+' × '+x.r:'Set saved');}
         render();
@@ -538,7 +539,7 @@ function train() {
     });
     const updateMark=()=>{const done=keys.every(k=>s.sets[k]?.done);marker.textContent=done?'✓':String(index+1);marker.className='num'+(done?' done':'');};
     updateMark();foldExercise(c,hd,keys.every(k=>s.sets[k]?.done),name);
-    const last=ex.once?allRecords().filter(x=>x.once&&x.n===name&&x.mode===ex.once.mode).sort((a,b)=>b.date.localeCompare(a.date))[0]:previous(name);if(last)el('p','Last logged: '+setWeightLabel(last)+' × '+last.r+' · '+displayDate(last.date),c,'meta');
+    
   });
   button('＋ Add exercise',stack,()=>accessoryEditor(s,null),'wide');
   const overview=card(support,'Session overview','session-panel');
@@ -1190,7 +1191,7 @@ function body() {
   const updateEntry=()=>{
     const pairs=Object.entries(fields);
     const valid=pairs.every(([,i])=>i.validity.valid);
-    const same=pairs.every(([k,i])=>i.value===''?data[k]==null||data[k]==='':data[k]!=null&&data[k]!==''&&+i.value===+data[k]);
+    const same=pairs.every(([k,i])=>i.value===''?state.body[when]?.[k]==null||state.body[when]?.[k]==='':state.body[when]?.[k]!=null&&state.body[when][k]!==''&&+i.value===+state.body[when][k]);
     savedButton(saveEntry,valid&&same&&!!state.body[when],valid&&!same);
   };
   for(const input of Object.values(fields))input.addEventListener('input',updateEntry);
@@ -1384,7 +1385,7 @@ async function migrateLegacyPhotos(manual=false) {
 }
 window.addEventListener('online',()=>void migrateLegacyPhotos());
 function photoWall() {
-  if(!wallUnlocked){hero('PROGRESS','Photos','Open your photo wall from Body to verify your identity.');return;}
+  if(!wallUnlocked){hero('PROGRESS','Photos','Open your photo wall from Measurements to verify your identity.');return;}
   wallObserver?.disconnect();wallObserver=null;
   const epoch=wallEpoch;
   hero('PRIVATE PROGRESS','Photo wall','This wall locks when you leave it.');
@@ -1815,7 +1816,7 @@ function bodyweightGraph(stack){
         el('p','Latest weigh-in · '+displayDate(last.date),stats,'muted');
       }
     }
-    if(points.length<2)el('p',last?'Log one more day to see your trend.':'Log your weight on two dates in Body to see your trend.',stats,'muted');
+    if(points.length<2)el('p',last?'Log one more day to see your trend.':'Log your weight on two dates in Nutrition to see your trend.',stats,'muted');
     else chart(stats,points,true);
   }
   draw();
@@ -2969,6 +2970,7 @@ window.workspace={
     for(const [d,v] of Object.entries(remote.body||{}))take(state.body,d,v);
     for(const [id,v] of Object.entries(remote.recipeRatings||{}))take(state.recipeRatings||={},id,v);
     for(const p of remote.photos||[])if(p.driveId&&!state.photos.some(x=>x.driveId===p.driveId)){state.photos.push({id:p.driveId,driveId:p.driveId,pose:p.pose,date:p.date,name:p.name});changed=true;}
+    if(remote.preferences?.rest)restSeconds=pref('rest',240);
     if((remote.sheetLifts?.at||0)>(state.sheetLifts?.at||0)){state.sheetLifts=remote.sheetLifts;changed=true;}
     const use=remote.aiUse;
     if(use?.day===localDate()&&use.count>photosUsed()){state.aiUse=use;changed=true;}
