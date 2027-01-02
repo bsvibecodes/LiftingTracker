@@ -491,6 +491,7 @@ function networkLabel(){
   }
   const last=state?.lastSynced;
   line.textContent=(!navigator.onLine?'Offline · saved on device':$('sync-status')?.textContent||'Local workspace')+(last?' · Last cloud sync '+new Date(last).toLocaleString():'');
+  line.hidden=page==='Settings'&&navigator.onLine&&line.textContent.startsWith('Local workspace');
   if($('sync-help'))$('sync-help').textContent=line.textContent;
 }
 window.addEventListener('online',networkLabel);
