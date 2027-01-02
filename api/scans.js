@@ -1,10 +1,10 @@
 'use strict';
-const {execute,origin,problem}=require('../lib/scans');
+const {execute,origin,problem,validStripeKey}=require('../lib/scans');
 let services;
 function setup(){
   if(services)return services;
   const {STRIPE_SECRET_KEY:key,STRIPE_SCAN_PRICE_ID:priceId,GEMINI_API_KEY:gemini,FIREBASE_SERVICE_ACCOUNT_JSON:json,VERCEL_ENV}=process.env;
-  if(!key||!priceId||!gemini||!json||!(VERCEL_ENV==='production'?/^sk_live_/:/^sk_test_/).test(key))
+  if(!key||!priceId||!gemini||!json||!validStripeKey(key,VERCEL_ENV))
     throw problem(503,'Photo plans are not configured yet.');
   const {initializeApp,cert}=require('firebase-admin/app');
   const account=JSON.parse(json);

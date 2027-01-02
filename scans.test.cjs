@@ -51,3 +51,14 @@ test('checkout refuses inclusive pricing or a different tax category',async()=>{
     await assert.rejects(run('checkout'),{http:503});
   }
 });
+
+test('restricted and standard Stripe credentials stay isolated by environment',()=>{
+  const {validStripeKey}=require('./lib/scans');
+  for(const type of ['rk','sk']){
+    assert.equal(validStripeKey(type+'_live_example','production'),true);
+    assert.equal(validStripeKey(type+'_test_example','preview'),true);
+    assert.equal(validStripeKey(type+'_test_example','production'),false);
+    assert.equal(validStripeKey(type+'_live_example','preview'),false);
+  }
+  assert.equal(validStripeKey('pk_live_example','production'),false);
+});
