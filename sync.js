@@ -37,6 +37,20 @@ let failed = false;
 let writing = false;
 let pendingWrite = null;
 
+// Firestore caps a document near 1 MB, so large logs are stored gzipped. Small ones stay readable by older copies of the app.
+const through = (bytes, stream) => new Response(new Blob([bytes]).stream().pipeThrough(stream));
+async function pack(text) {
+  if (text.length < 600000 || !window.CompressionStream) return text;
+  const bytes = new Uint8Array(await through(text, new CompressionStream("gzip")).arrayBuffer());
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return "gz:" + btoa(binary);
+}
+async function unpack(data) {
+  if (!data?.startsWith("gz:")) return data;
+  return through(Uint8Array.from(atob(data.slice(3)), c => c.charCodeAt(0)), new DecompressionStream("gzip")).text();
+}
+
 function setStatus(title, detail) {
   if (syncStatus) syncStatus.textContent = title;
   if (syncDetail) syncDetail.textContent = detail;
@@ -78,7 +92,7 @@ async function push(user, current) {
   }, 20000);
   try {
     setStatus("Syncing...", "Saving your workspace to the cloud");
-    const data = JSON.stringify(window.workspace.export());
+    const data = await pack(JSON.stringify(window.workspace.export()));
     await setDoc(doc(db, "users", user.uid, "workspace", "state"),
       { data, updatedAt: Date.now() }, { merge: true });
     if (current === generation) {
@@ -139,13 +153,14 @@ async function watch(user) {
     // cannot establish whether this account already has a cloud workspace.
     const snap = await withTimeout(getDocFromServer(ref), 20000);
     if (current !== generation || auth.currentUser?.uid !== user.uid) return;
-    const remote = snap.data()?.data;
+    const remote = await unpack(snap.data()?.data);
     if (remote) window.workspace.merge(JSON.parse(remote));
     ready = true;
-    unsubscribe = onSnapshot(ref, { includeMetadataChanges: true }, update => {
+    unsubscribe = onSnapshot(ref, { includeMetadataChanges: true }, async update => {
       if (current !== generation || update.metadata.fromCache || update.metadata.hasPendingWrites) return;
       try {
-        const data = update.data()?.data;
+        const data = await unpack(update.data()?.data);
+        if (current !== generation) return;
         if (data) window.workspace.merge(JSON.parse(data));
         if (!writing) setStatus("Synced", user.email || "Cloud active");
       } catch (err) { showFailure(err, current); }
