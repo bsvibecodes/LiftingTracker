@@ -192,3 +192,4 @@ button.is-saved:disabled{opacity:.58;background:var(--card2);border-color:var(--
 .recipe a,.recipe-credit{color:var(--gold)}.recipe-credit{display:block;margin-top:14px;font-size:.8rem}
 @media(max-width:820px){#navigation{grid-template-columns:repeat(6,minmax(0,1fr))}}
 .recipe summary{cursor:pointer;color:var(--gold)}.recipe ul{padding-left:18px}.recipe details{font-size:.9rem}
+.recipe-log{display:flex;gap:8px}.recipe-log select{flex:1;min-width:0}
