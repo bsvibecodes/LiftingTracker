@@ -86,7 +86,7 @@ function notify(text,duration=5000) {
   if(text)noticeTimer=setTimeout(()=>{$('notice').textContent='';},duration);
 }
 // Confirmations wait for an explicit response.
-function askConfirm(message) {
+function askConfirm(message,yes='Continue',no='Cancel') {
   if(activeConfirm)return Promise.resolve(false);
   const dialog=document.createElement('dialog');
   if(typeof dialog.showModal!=='function'){notify('This browser cannot open the confirmation.');return Promise.resolve(false);}
@@ -101,13 +101,23 @@ function askConfirm(message) {
       if(done)return;done=true;activeConfirm=null;
       if(dialog.open)dialog.close();dialog.remove();resolve(answer);
     }
-    const cancel=button('Cancel',actions,()=>finish(false),'subtle');
-    button('Continue',actions,()=>finish(true),'primary');
+    const cancel=button(no,actions,()=>finish(false),'subtle');
+    button(yes,actions,()=>finish(true),'primary');
     dialog.addEventListener('cancel',e=>{e.preventDefault();finish(false);});
     dialog.addEventListener('close',()=>finish(false));
     activeConfirm=dialog;document.body.append(dialog);
     try{dialog.showModal();cancel.focus();}
     catch{finish(false);notify('Could not open the confirmation.');}
+  });
+}
+function askText(title,value,type='text'){
+  const d=el('dialog',null,document.body,'confirm-dialog'),input=field(el('div',null,d),title,'text',value);
+  if(type==='date')input.placeholder='MM/DD/YYYY';
+  const row=el('div',null,d,'settings-actions section-gap');
+  return new Promise(resolve=>{
+    const done=v=>{d.remove();resolve(v);};
+    button('Cancel',row,()=>done(null),'subtle');button('OK',row,()=>done(input.value.trim()),'primary');
+    d.oncancel=()=>done(null);d.showModal();input.focus();
   });
 }
 function openDB() {
@@ -469,15 +479,15 @@ function train() {
     el('p',ex.s.length+(ex.s.length===1?' set':' sets')+' · '+(ex.once?
       ({bw:'Bodyweight',plus:'Bodyweight + added weight',lb:'Accessory'})[ex.once.mode]:ranges.join(' then ')+' reps'),title);
     title.style.overflowWrap='anywhere';
-    const past=priorSets(name,ex.once?.mode,s.date);exerciseTools(c,hd,s,ex,index,plan,name,past);
-    workoutControls(c,s,ex);
+    const past=priorSets(name,ex.once?.mode,s.date);const menu=exerciseTools(c,hd,s,ex,index,plan,name,past);
+    workoutControls(ex.once?c:menu,s,ex);
     if(ex.n===fl) el('p','Kelso shrugs are your finisher on each set.',c,'muted');
     if(pullType(ex.n)){
       const chips=el('div',null,c,'chips');
       for(const value of ['Deadlift',RDL]){
         const selected=pullType(name)===value;
         const btn=button(value,chips,()=>{
-          s.variants['pull:'+ex.n]=value;
+          s.variants['pull:'+ex.n]=value;s.variants.at=Date.now();
           persist();render();
         },selected?'selected':'');
         btn.setAttribute('aria-pressed',String(selected));
@@ -491,6 +501,7 @@ function train() {
         const current=ex.n===flat?(s.variants.bench||'touch'):(s.variants.squat||'front');
         button(label,chips,()=>{
           if(ex.n===flat)s.variants.bench=value;else s.variants.squat=value;
+          s.variants.at=Date.now();
           persist();render();
         },current===value?'selected':'');
       }
@@ -510,7 +521,7 @@ function train() {
       const row=el('div',null,rows,'set-row');
       el('span','Set '+(i+1),row,'set-label');
       const w=field(row,item?.mode==='plus'?'Added lb':item?.mode==='bw'?'Weight':'Pounds','number',x.w);w.min='0';w.step='0.5';w.inputMode='decimal';
-      const r=field(row,'Reps','number',x.r);r.min='1';r.step='1';r.placeholder=target.r;r.inputMode='numeric';
+      const r=field(row,'Reps','number',x.r);r.min='1';r.step='1';r.placeholder='Aim '+target.r;r.inputMode='numeric';
       w.disabled=r.disabled=!!x.synced;
       if(item?.mode==='bw'){w.type='text';w.value='BW';w.disabled=true;}
       if(item)r.min='1';
@@ -524,7 +535,7 @@ function train() {
         x.w=item?.mode==='bw'?0:+w.value;x.r=+r.value;x.done=!x.done;x.at=Date.now();
         if(!x.done){x.record=false;if(s.variants.layout){s.variants.layout.end=0;s.variants.layout.at=Date.now();}}
         if(x.done){x.splitLabel=P[day][0];renewOnSave();completed(s,x,plan);}
-        persist(); if(x.done){armAlarm();timerEnd=Date.now()+restSeconds*1000;notify(x.record?'Personal record · '+name+' · '+setWeightLabel(x)+' × '+x.r:'Set saved');}
+        persist(); if(x.done){armAlarm();timerEnd=Date.now()+(pref('restBy',{})[name]||restSeconds)*1000;notify(x.record?'Personal record · '+name+' · '+setWeightLabel(x)+' × '+x.r:'Set saved');}
         render();
       },'check');
       check.setAttribute('aria-label','Set '+(i+1)+' done');check.setAttribute('aria-pressed',String(x.done));check.disabled=!!x.synced;
@@ -545,22 +556,20 @@ function train() {
     
   });
   button('＋ Add exercise',stack,()=>accessoryEditor(s,null),'wide');
+  if(state.settings.sheetId&&plan.some(ex=>ex.s.some((_,i)=>{const x=s.sets[workoutKey(ex,s,i)];return x?.done&&!x.synced;})))button('Send completed sets to sheet',stack,()=>syncSets(),'primary wide');
   const overview=card(support,'Session overview','session-panel');
   const done=plan.reduce((n,ex)=>n+ex.s.filter((_,i)=>s.sets[workoutKey(ex,s,i)]?.done).length,0),total=plan.reduce((n,e)=>n+e.s.length,0);
   sessionHeader(s,done,total);
   el('div',done+' / '+total,overview,'stat');
   el('p','Sets logged',overview,'muted');
   const bar=el('div',null,overview,'progress-track');el('i',null,bar).style.width=(total?done/total*100:0)+'%';
-  const sync=card(support,'Google Sheets','session-panel');
-  el('p','Send completed sets when you are ready.',sync,'muted');
-  button('Add sets to sheet',sync,()=>syncSets(), 'primary wide section-gap');
-  const timer=card(support,'Rest timer','timer-panel');
+    const timer=card(support,'Rest timer','timer-panel');
   const readout=el('div','',timer,'timer');
   readout.id='timer-display';
   readout.setAttribute('role','timer');
   const actions=el('div',null,timer,'timer-actions presets');
   for(const seconds of [90,120,240]) button(clock(seconds),actions,()=>{
-    armAlarm();restSeconds=seconds;timerEnd=Date.now()+seconds*1000;updateTimer();
+    armAlarm();remember('rest',seconds);restSeconds=seconds;timerEnd=Date.now()+seconds*1000;updateTimer();
   });
   const controls=el('div',null,timer,'timer-actions controls');
   button('+30s',controls,()=>{armAlarm();timerEnd=Math.max(Date.now(),timerEnd)+30000;updateTimer();});
@@ -1890,7 +1899,7 @@ function historyTable(records) {
   for(const x of records.sort((a,b)=>b.date.localeCompare(a.date))) {
     const key=[x.date,x.n,x.mode||'lb',+x.w,+x.r].join('|');
     const g=groups.get(key)||groups.set(key,{...x,count:0,sources:new Set()}).get(key);
-    g.count+=+x.count||1;g.sources.add(x.imported?'Claude import':x.synced?'Sheet':'Local');
+    g.count+=+x.count||1;g.sources.add(x.imported?'Import':x.synced?'Sheet':'Local');
   }
   for(const x of groups.values()) {
     const tr=el('tr',null,tb);
@@ -1923,8 +1932,8 @@ function settings() {
   },'section-gap');
   button('Match my sheet layout',c,()=>openSheetMapping(c),'section-gap');
   if(state.settings.sheetMapping) el('p','Custom column mapping is saved on this device.',c,'muted');
-  const cloud=card(stack,'Cross-device cloud sync');
-  el('p','Use an App Sync tab in your Google Sheet to share your log between devices.',cloud,'muted');
+  const cloud=card(stack,'Sheet sync');
+  el('p','Optional. Shares your log between devices through an App Sync tab in your sheet. Signing in with Google already syncs your account.',cloud,'muted');
   el('p','',cloud,'notice-inline').id='cloud-status';
   updateCloudStatus();
   if(state.cloud?.enabled) {
@@ -2328,6 +2337,7 @@ async function syncBody(status) {
       }
       data.push({range:rangeName(p.tab,columnName(i)+(row+1)),values:[[v]]});
     }
+    if(data.length&&['weight','calories','protein','carbs','fat'].some(f=>entry[f]!=null&&!blank(p.grid[row]?.[p.cols[f]])&&Number(p.grid[row][p.cols[f]])!==(f==='weight'&&kg?Math.round(entry[f]*4.5359237)/10:+entry[f]))&&!await askConfirm('Your sheet has different numbers for '+displayDate(when)+'. Replace them?','Replace','Keep sheet')){report('Nothing was sent.');return;}
     if(!data.length){report('Your sheet is already up to date for '+displayDate(when)+'.');return;}
     await writeCells(where.book,data,new Map([[p.tab,row+1]]));
     report('Daily entry sent to “'+p.tab+'”.');
@@ -2471,9 +2481,10 @@ async function cloudSync() {
     const remote=await readCloudEvents();
     const latestByKey=new Map();
     for(const e of remote.values())if(newer(e,latestByKey.get(e.key)))latestByKey.set(e.key,e);
+    let applied=false;
     for(const [key,e] of latestByKey) {
       const local=state.cloud.versions[key];
-      if(!local || newer(e,local)){applyCloudEvent(e);state.cloud.versions[key]={id:e.id,stamp:e.stamp};}
+      if(!local || newer(e,local)){applied=true;applyCloudEvent(e);state.cloud.versions[key]={id:e.id,stamp:e.stamp};}
     }
     const toSend=[],pendingNow=new Set((state.cloud.pending||[]).map(e=>e.id));
     for(const e of state.cloud.pending||[]) {
@@ -2486,7 +2497,7 @@ async function cloudSync() {
     cloudBaseline=snapshotEntities(cloudEntities());
     cloudMessage='Synced at '+new Date().toLocaleTimeString();
     await persistRaw(false);
-    render();
+    if(applied&&!/INPUT|TEXTAREA/.test(document.activeElement?.tagName))render();else updateCloudStatus();
   }catch(e){
     cloudMessage='Sync error: '+(e.message||'could not reach Google Sheets.');
     updateCloudStatus();
@@ -2965,19 +2976,22 @@ window.workspace={
       const run=(mode,action)=>new Promise((resolve,reject)=>{const tx=db.transaction('workspace',mode),r=action(tx.objectStore('workspace'));tx.oncomplete=()=>resolve(r?.result);tx.onerror=()=>reject(tx.error);});
       const mine=await run('readonly',s=>s.get(next));
       const used=Object.values(state.sessions).some(s=>Object.values(s.sets).some(x=>x.done))||Object.keys(state.body).length||state.program||state.photos.length||state.settings.sheetId;
-      if(!mine&&used&&await askConfirm('Move the log saved in this browser into this account? Choose OK only if it is yours.'))
+      if(!mine&&used&&await askConfirm('Move the log saved in this browser into this account? Only move it if it is yours.','Move my log','Keep separate'))
         await run('readwrite',s=>{s.put(structuredClone(state),next);s.put(emptyState(),'state');});
     }
     clearScan();location.reload();
     return true;
   },
-  export:()=>({preferences:state.preferences||{},photos:state.photos.filter(p=>p.driveId).map(({id,driveId,pose,date,name})=>({id,driveId,pose,date,name})),sessions:state.sessions,body:state.body,sheetLifts:state.sheetLifts||null,aiUse:state.aiUse||null,nutritionPlan:state.nutritionPlan||null,recipeRatings:state.recipeRatings||null,program:state.program||null,programSlots:state.programSlots||null,activeSplit:state.activeSplit||0,splitGuide:state.splitGuide||null,programAt:state.programAt||0}),
+  export:()=>({preferences:state.preferences||{},photos:state.photos.filter(p=>p.driveId).map(({id,driveId,pose,date,name})=>({id,driveId,pose,date,name})),sessions:Object.fromEntries(Object.entries(state.sessions).map(([k,s])=>[k,{...s,sets:Object.fromEntries(Object.entries(s.sets).filter(([,x])=>x.done||x.at||x.once))}])),sheet:state.settings.sheetId?{sheetId:state.settings.sheetId,sheetName:state.settings.sheetName,sheetMapping:state.settings.sheetMapping}:null,body:state.body,sheetLifts:state.sheetLifts||null,aiUse:state.aiUse||null,nutritionPlan:state.nutritionPlan||null,recipeRatings:state.recipeRatings||null,program:state.program||null,programSlots:state.programSlots||null,activeSplit:state.activeSplit||0,splitGuide:state.splitGuide||null,programAt:state.programAt||0}),
   merge(remote){
     let changed=false;
     const take=(to,key,v)=>{if(v && (!to[key] || (v.at||0)>(to[key].at||0))){to[key]=v;changed=true;}};
     for(const [id,v] of Object.entries(remote.preferences||{}))take(state.preferences||={},id,v);
     for(const [id,s] of Object.entries(remote.sessions||{})){
       const mine=state.sessions[id]||={date:s.date,day:s.day,variants:s.variants||{},sets:{}};
+      const newerChoice=(s.variants?.at||0)>(mine.variants.at||0);
+      for(const [k,v] of Object.entries(s.variants||{}))if((k==='bench'||k==='squat'||k.startsWith('pull:'))&&mine.variants[k]!==v&&(newerChoice||mine.variants[k]===undefined)){mine.variants[k]=v;changed=true;}
+      if(newerChoice)mine.variants.at=s.variants.at;
       if(s.variants?.layout)take(mine.variants,'layout',s.variants.layout);
       if(s.variants?.once){
         const items=(mine.variants ||= {}).once ||= {};
@@ -2988,6 +3002,7 @@ window.workspace={
     for(const [d,v] of Object.entries(remote.body||{}))take(state.body,d,v);
     for(const [id,v] of Object.entries(remote.recipeRatings||{}))take(state.recipeRatings||={},id,v);
     for(const p of remote.photos||[])if(p.driveId&&!state.photos.some(x=>x.driveId===p.driveId)){state.photos.push({id:p.driveId,driveId:p.driveId,pose:p.pose,date:p.date,name:p.name});changed=true;}
+    if(remote.sheet&&!state.settings.sheetId){Object.assign(state.settings,remote.sheet);changed=true;}
     if(remote.preferences?.rest)restSeconds=pref('rest',240);
     if((remote.sheetLifts?.at||0)>(state.sheetLifts?.at||0)){state.sheetLifts=remote.sheetLifts;changed=true;}
     const use=remote.aiUse;

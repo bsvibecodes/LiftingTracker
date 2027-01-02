@@ -281,3 +281,5 @@ input[type=range]{width:100%;accent-color:var(--gold)}
 .today-nutrient{font-size:.81rem;gap:7px}
 .subpages button{flex:1;min-width:0;padding:8px 6px}
 }
+
+.set-row input::placeholder{font-weight:400;opacity:.5;font-size:.85em}

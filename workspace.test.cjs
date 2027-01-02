@@ -7,9 +7,9 @@ for(const file of ['data.js','recipes.js','workspace.js','app.js']){
   const code=fs.readFileSync('public/'+file,'utf8').replace(/\nstart\(\);\s*$/,'');
   vm.runInContext(code,sandbox,{filename:file});
 }
+const queue=[];
 function test(name,src){
-  vm.runInContext('(()=>{'+src+'})()',sandbox);
-  console.log('PASS',name);
+  queue.push(async()=>{await vm.runInContext('(async()=>{'+src+'})()',sandbox);console.log('PASS',name);});
 }
 vm.runInContext("let originalNotify=notify,undo;persist=()=>{};render=()=>{};notify=()=>{};undoAction=(s,f)=>undo=f;state=emptyState();initExtras();",sandbox);
 test('manual totals survive add, edit, undo and removal',`
@@ -46,7 +46,7 @@ test('mixed rep ranges, reordering, prior sets and draft copy',`
   s.sets['Curl|0']={id:'aa',n:'Curl',done:true,w:15,r:10};
   const past=priorSets('Curl','lb','2027-01-01');
   assert.equal(past.length,1);
-  globalThis.prompt=()=> '2027-01-04';copyWorkout(past);
+  askText=async()=>'01/04/2027';await copyWorkout(past);
   assert.equal(sessionPlan(session())[0].s[0].copyReps,10);
   assert.equal(allRecords().length,1);
   assert.equal(planText(exercises),'Flat bench: 1x2-4, 2x5-7\\nCurl: 2x8');
@@ -97,3 +97,5 @@ test('cancelled photo notice expires after three seconds without clearing a newe
   timer.fn();assert.equal(notice.textContent,'');assert.equal(scan,next);
   notify('Other notice');assert.equal(timer.ms,5000);
 `);
+
+(async()=>{for(const run of queue)await run();})().catch(e=>{console.error(e);process.exit(1);});

@@ -1,5 +1,5 @@
 'use strict';
-const positions={}, expandedCards=new Set(), meals=['Breakfast','Lunch','Dinner','Snacks'], nutrients=['calories','protein','carbs','fat'];
+const positions={}, openMenus=new Set(), expandedCards=new Set(), meals=['Breakfast','Lunch','Dinner','Snacks'], nutrients=['calories','protein','carbs','fat'];
 let mealSlot='Breakfast', nutritionView='Diary', selectedPlate='', historyMode='Sessions', selectedLift='', spanDays=0;
 function pref(key,fallback){return state.preferences?.[key]?.value??fallback;}
 function remember(key,value){(state.preferences||={})[key]={at:Date.now(),value};persist();}
@@ -58,7 +58,10 @@ function exerciseTools(c,hd,s,ex,index,plan,name,past){
     ex.s.forEach((_,i)=>{const x=s.sets[workoutKey(ex,s,i)];if(x&&!x.done&&past[i])Object.assign(x,{w:past[i].w,r:past[i].r,at:Date.now()});});
     persist();render();
   });
-  const menu=disclosure(tools,'Adjust'),row=strip(menu);
+  const key=s.date+id,menu=disclosure(tools,'Adjust',openMenus.has(key)),row=strip(menu);
+  menu.ontoggle=()=>menu.open?openMenus.add(key):openMenus.delete(key);
+  const rest=field(menu,'Rest for this exercise (seconds)','number',pref('restBy',{})[name]??'');rest.min=5;rest.max=1800;rest.placeholder=restSeconds;
+  rest.onchange=()=>{if(rest.reportValidity())remember('restBy',{...pref('restBy',{}),[name]:+rest.value});};
   sortable(c,index,row,(a,b)=>{const order=plan.map(exerciseId);moveIn(order,a,b);save({order});});
   for(const delta of [1,-1]){
     const count=ex.s.length+delta;
@@ -73,6 +76,7 @@ function exerciseTools(c,hd,s,ex,index,plan,name,past){
     warm.textContent=w>45&&!ex.once?[.4,.6,.8].map((f,i)=>Math.max(45,Math.round(w*f/5)*5)+' lb × '+[8,5,3][i]).join(' · '):'Enter a barbell working weight above 45 lb.';
   });
   if(past.length)el('small','Previous · '+displayDate(past[0].date),tools,'muted');
+  return menu;
 }
 function setTools(rows,w,r,check,x,i,last,name,update){
   const label=name+' · set '+(i+1);
@@ -81,7 +85,14 @@ function setTools(rows,w,r,check,x,i,last,name,update){
     const p=document.querySelector('.plate-panel input');
     if(p&&x.mode!=='bw'){p.value=selectedPlate=w.value;p.oninput();}
   }
-  w.onfocus=plates;w.oninput=plates;
+  const hint=['Bench','Back squat','Front squat','Deadlift','Romanian Deadlift',fs].includes(liftGroup(name))?el('small','',rows,'muted'):null;
+  function perSide(){
+    if(!hint)return;
+    let left=(+w.value-45)/2;const out=[];
+    for(const p of [45,35,25,10,5,2.5])while(left>=p&&out.length<20){out.push(p);left-=p;}
+    hint.textContent=out.length?'Per side: '+out.join(' + ')+(left?' (+'+left+' unmatched)':''):'';
+  }
+  w.onfocus=()=>{plates();perSide();};w.oninput=()=>{plates();perSide();};
   const bar=strip(rows);
   if(last)button('Previous '+setWeightLabel(last)+' × '+last.r,bar,()=>{
     if(!w.disabled)w.value=last.w;r.value=last.r;update();plates();
@@ -192,8 +203,8 @@ function diaryPanel(when,food){
       button(exists?'★ Unfavorite':'☆ Favorite',actions,()=>{remember('favorites',exists?fav.filter(v=>v.name!==x.name):[x,...fav]);render();});
       button('Remove',actions,()=>diaryChange(when,[],x.id));
     }
-    button('Save as custom meal',group,()=>{
-      const name=prompt('Name this meal',slot)?.trim();
+    button('Save as custom meal',group,async()=>{
+      const name=await askText('Name this meal',slot);
       if(name){remember('bundles',[{name,items},...pref('bundles',[])]);render();}
     });
   }
@@ -317,10 +328,11 @@ function sessionLength(d){
   const ms=Object.values(state.sessions).filter(s=>s.date===d).map(s=>s.variants.layout).reduce((s,l)=>s+(l?.end>l?.start?l.end-l.start:0),0);
   return ms?' · '+Math.max(1,Math.round(ms/60000))+' min':'';
 }
-function copyWorkout(rows){
+async function copyWorkout(rows){
   if(!days.length)return notify('Set up a workout day in Settings first.');
-  const dest=prompt('Copy to which date? YYYY-MM-DD',localDate());
-  if(!dest)return;
+  const typed=await askText('Copy to which date?',displayDate(localDate()),'date');
+  if(!typed)return;
+  const dest=parseDisplayDate(typed);
   if(!/^\d{4}-\d\d-\d\d$/.test(dest)||offsetDate(dest,0)!==dest)return notify('Invalid date.');
   const dayCode=WEEK[(new Date(dest+'T12:00:00').getDay()+6)%7];
   const target=P[dayCode]?dayCode:day;
@@ -563,7 +575,7 @@ function networkLabel(){
   }
   const last=state?.lastSynced;
   line.textContent=(!navigator.onLine?'Offline · saved on device':$('sync-status')?.textContent||'Local workspace')+(last?' · Last cloud sync '+new Date(last).toLocaleString():'');
-  line.hidden=page==='Settings'&&navigator.onLine&&line.textContent.startsWith('Local workspace');
+  line.hidden=navigator.onLine&&line.textContent.startsWith('Local workspace');
   if($('sync-help'))$('sync-help').textContent=line.textContent;
 }
 window.addEventListener('online',networkLabel);
