@@ -1,6 +1,6 @@
 'use strict';
 const recipeUI={fit:true,meals:4,rated:false,minStars:0,more:false,f:{q:'',category:'',food_group:'',min_rating:'',sort:'fit'},list:[],total:0,offset:0,key:null,run:0};
-const RECIPE_API='https://myplate.food/api/v1/recipes',RECIPE_PAGE=6;
+const RECIPE_API='https://myplate.food/api/v1/recipes',RECIPE_PAGE=12;
 // Held in memory only: the free API does not allow copying its catalog into storage.
 const recipeCache=new Map();
 function mealGoal(){
@@ -16,7 +16,7 @@ function recipeParams(){
   if(u.fit&&g){p.set('max_calories',Math.round(g.calories*1.15));if(!u.f.food_group)p.set('food_group','protein-foods');}
   return p.toString();
 }
-const recipeKey=()=>recipeUI.rated?'rated:'+Object.keys(state.recipeRatings||{}).filter(stars).join():recipeParams();
+const recipeKey=()=>recipeUI.saved?'saved:'+libraryIds().join():recipeUI.rated?'rated:'+Object.keys(state.recipeRatings||{}).filter(stars).join():recipeParams();
 async function recipeJSON(url){
   if(!recipeCache.has(url)){
     const res=await fetch(url);
@@ -142,8 +142,8 @@ function calculateRecipe(recipe){
 async function mealRecipes(){
   const u=recipeUI,f=u.f,g=mealGoal(),page=u.offset/RECIPE_PAGE;
   let meals;
-  if(u.rated){
-    const ids=Object.keys(state.recipeRatings||{}).filter(id=>id.startsWith('mdb-')&&stars(id)).slice(0,RECIPE_PAGE);
+  if(u.rated||u.saved){
+    const ids=libraryIds().filter(id=>id.startsWith('mdb-'));
     meals=(await Promise.all(ids.map(id=>recipeJSON(MEALDB+'lookup.php?i='+id.slice(4))))).flatMap(d=>d.meals||[]);
   }else{
     if(f.food_group||f.min_rating)return [];
@@ -153,25 +153,26 @@ async function mealRecipes(){
     meals=meals.slice(start,start+RECIPE_PAGE);
   }
   const found=meals.map(m=>calculateRecipe(mealRecipe(m))).filter(Boolean);
-  return u.fit&&g&&!u.rated?found.filter(r=>r.calories<=g.calories*1.15):found;
+  return u.fit&&g&&!u.rated&&!u.saved?found.filter(r=>r.calories<=g.calories*1.15):found;
 }
 async function loadRecipes(box,append){
   const u=recipeUI,run=++u.run;
   if(!append)u.offset=0;
   const key=recipeKey();
-  if(!append)box.replaceChildren(el('p','Finding recipes…',null,'inline-status'));
+  if(!append)box.replaceChildren(el('p','Finding recipes…',null,'skeleton'));
   try{
     const mine=async()=>{
       let slugs,total;
-      if(u.rated){slugs=Object.keys(state.recipeRatings||{}).filter(id=>!id.startsWith('mdb-')&&stars(id)).slice(0,RECIPE_PAGE);total=slugs.length;}
+      if(u.rated||u.saved){slugs=libraryIds().filter(id=>!id.startsWith('mdb-')&&!id.startsWith('custom-'));total=slugs.length;}
       else{const data=await recipeJSON(RECIPE_API+'?'+recipeParams());slugs=data.results.map(r=>r.slug);total=data.total;}
       const results=await Promise.allSettled(slugs.map(recipeDetail));
       return {total,found:results.filter(r=>r.status==='fulfilled').map(r=>r.value),failed:results.find(r=>r.status==='rejected')?.reason};
     };
+    if(!append&&pref('customRecipes',[]).length){u.list=[];drawRecipes(box);}
     const [a,b]=await Promise.allSettled([mine(),mealRecipes()]);
     if(run!==u.run)return;
     const found=[...(a.value?.found||[]),...(b.value||[])],failed=a.reason||a.value?.failed||b.reason;
-    if(failed&&!found.length)throw failed;
+    if(failed&&!found.length&&!pref('customRecipes',[]).length)throw failed;
     u.list=append?[...u.list,...found]:found;u.total=a.value?.total||0;u.key=failed?null:key;
     drawRecipes(box);
     if(failed)el('p',failed.message,box,'card');
@@ -179,7 +180,7 @@ async function loadRecipes(box,append){
 }
 function drawRecipes(box){
   const u=recipeUI,g=mealGoal();box.replaceChildren();
-  const list=u.list.filter(r=>stars(r.id)>=u.minStars);
+  const list=filteredRecipes(u);
   if(u.f.sort==='fit'&&g)list.sort((a,b)=>fitGap(a,g)-fitGap(b,g));
   if(u.f.sort==='protein')list.sort((a,b)=>b.protein-a.protein);
   if(u.f.sort==='rating')list.sort((a,b)=>(b.rating?.value||0)-(a.rating?.value||0));
@@ -187,7 +188,7 @@ function drawRecipes(box){
   const grid=el('div',null,box,'recipe-grid');
   for(const r of list){
     const c=el('article',null,grid,'recipe');
-    const img=el('img',null,c);img.src=r.image_url;img.alt=r.name;img.loading='lazy';
+    if(r.image_url){const img=el('img',null,c);img.src=r.image_url;img.alt=r.name;img.loading='lazy';}
     const body=el('div',null,c,'recipe-body');
     el('h3',r.name,body);
     el('p',[r.yield,r.serving_size&&'serving: '+r.serving_size,r.rating?.value&&'USDA site rating '+r.rating.value.toFixed(1)+'/5'].filter(Boolean).join(', '),body,'recipe-meta');
@@ -196,19 +197,20 @@ function drawRecipes(box){
     for(const [k,label,unit] of [['calories','kcal',''],['protein','Protein','g'],['carbs','Carbs','g'],['fat','Fat','g']]){
       const d=el('div',null,macros);el('dt',label,d);el('dd',r[k]+unit,d);
     }
-    if(g){const n=portions(r,g);el('p',n+(n>1?' servings':' serving')+' for one meal: '+r.calories*n+' kcal, '+r.protein*n+' g protein',body,'recipe-meta');}
+    el('p','Per serving · '+r.calories+' kcal · '+r.protein+' g protein',body,'recipe-meta');
     const log=el('div',null,body,'recipe-log'),size=el('select',null,log);
     size.setAttribute('aria-label','Servings eaten');
     for(const n of [.5,1,1.5,2,2.5,3,4]){const o=el('option',n+(n>1?' servings':' serving'),size);o.value=n;}
-    size.value=portions(r,g);
+    size.value=1;
+    recipeExtras(r,body,size,macros,g,box);
     const added=el('p','',body,'recipe-meta');added.setAttribute('role','status');
-    button('Add to today',log,()=>{
+    button('Log portion',log,()=>{
       const total=logRecipe(r,Number(size.value));
-      added.textContent='Added. Today: '+Math.round(total.calories)+' kcal, '+Math.round(total.protein)+' g protein.';
+      added.textContent='Added · '+displayDate(recipeDate||localDate())+' · '+Math.round(total.calories)+' kcal, '+Math.round(total.protein)+' g protein.';
     },'primary');
     const more=el('details',null,body);el('summary','View recipe',more);
     const items=el('ul',null,more);
-    for(const i of r.ingredients||[])el('li',i.text+(i.note?' ('+i.note+')':''),items);
+    scaledList(r,items);
     el('p',r.directions,more);el('p',r.source,more,'recipe-meta');
     const rate=el('div',null,body,'recipe-stars');
     for(let n=1;n<=5;n++){
@@ -219,7 +221,7 @@ function drawRecipes(box){
       b.setAttribute('aria-label','Rate '+n+' of 5');
     }
   }
-  if(!u.rated&&u.offset+RECIPE_PAGE<u.total)button('Show more',box,()=>{u.offset+=RECIPE_PAGE;loadRecipes(box,true);},'section-gap');
+  if(!u.saved&&!u.rated&&u.offset+RECIPE_PAGE<u.total)button('Show more',box,()=>{u.offset+=RECIPE_PAGE;loadRecipes(box,true);},'section-gap');
   const credit=el('a','Recipes from USDA MyPlate Kitchen (myplate.food) and TheMealDB. Macros are estimates.',box,'recipe-credit');credit.href='https://myplate.food/recipes';credit.target='_blank';credit.rel='noopener';
 }
 // Words added to outside searches, chosen from the calorie plan.
@@ -230,10 +232,7 @@ function siteWords(typed){
 }
 // Adds to the same daily totals the Body tab uses.
 function logRecipe(r,servings){
-  const day=localDate(),next={...state.body[day]};
-  for(const k of ['calories','protein','carbs','fat'])next[k]=Math.round((Number(next[k]||0)+r[k]*servings)*10)/10;
-  renewOnSave();next.at=Date.now();state.body[day]=next;persist();
-  return next;
+  return diaryChange(recipeDate||localDate(),[{name:r.name+' · '+servings+' serving(s)',meal:mealSlot,...Object.fromEntries(nutrients.map(k=>[k,round1(r[k]*servings)]))}],null,false);
 }
 // The link checker lives in a pop-up that is built once, so closing it keeps what was typed and the last result.
 let linkDialog=null;
@@ -260,7 +259,7 @@ function buildLinkChecker(){
     el('p','Per serving: '+r.calories+' kcal, '+r.protein+' g protein, '+r.carbs+' g carbs, '+r.fat+' g fat',out);
     el('p',r.note,out,'recipe-meta');
     const done=el('p','',null,'recipe-meta');
-    button('Add 1 serving to today',out,()=>{const t=logRecipe(r,1);done.textContent='Added. Today: '+Math.round(t.calories)+' kcal, '+Math.round(t.protein)+' g protein.';},'primary');
+    button('Log 1 serving · '+displayDate(recipeDate||localDate()),out,()=>{const t=logRecipe(r,1);done.textContent='Added · '+displayDate(recipeDate||localDate())+' · '+Math.round(t.calories)+' kcal, '+Math.round(t.protein)+' g protein.';},'primary');
     out.append(done);
   };
   button('Calculate macros',box,async()=>{
@@ -289,11 +288,11 @@ function recipesPage(){
   const u=recipeUI,g=mealGoal();
   hero('EAT FOR YOUR PLAN','Recipes','Recipes matched to your macros.');
   const panel=card($('view'),null,'recipe-filters'),results=el('div',null,$('view'));
-  const reload=()=>loadRecipes(results),redraw=()=>render();
+  const reload=()=>{saveFilters();loadRecipes(results);},redraw=()=>{saveFilters();render();};
   const search=el('form',null,panel,'recipe-search');
   const q=el('input',null,search);q.type='search';q.placeholder='Search recipes';q.value=u.f.q;q.setAttribute('aria-label','Search recipes');
   el('button','Search',search,'primary');
-  search.onsubmit=e=>{e.preventDefault();u.f.q=q.value.trim();u.rated=false;reload();};
+  search.onsubmit=e=>{e.preventDefault();u.f.q=q.value.trim();u.rated=u.saved=false;reload();};
   const sites=el('div',null,panel,'recipe-chips');
   for(const [name,url] of [['Allrecipes','https://www.allrecipes.com/search?q='],['Cookwell','https://app.cookwell.com/search?q=']])
     button('Search '+name,sites,()=>window.open(url+encodeURIComponent(siteWords(q.value.trim())),'_blank','noopener'));
@@ -303,7 +302,9 @@ function recipesPage(){
   chip('Fits my macros',u.fit&&!!g,v=>u.fit=v).disabled=!g;
   for(const [label,k,v] of [['High protein','sort','protein'],['Main dish','category','Main dish'],['Salad','category','Salad'],['Soup','category','Soup']])
     chip(label,u.f[k]===v,on=>u.f[k]=on?v:k==='sort'?'fit':'');
-  chip('My rated',u.rated,v=>u.rated=v);
+  chip('My rated',u.rated,v=>{u.rated=v;u.saved=false;});
+  chip('Saved',u.saved,v=>{u.saved=v;u.rated=false;});
+  kitchen(panel,chips,u,redraw);
   button(u.more?'Fewer filters':'More filters',chips,()=>{u.more=!u.more;redraw();});
   if(u.more){
     const grid=el('div',null,panel,'field-grid');
@@ -318,6 +319,6 @@ function recipesPage(){
     select('Your rating',String(u.minStars),[['0','Any'],['3','3+ stars'],['4','4+ stars'],['5','5 stars']],v=>u.minStars=+v);
     select('Meals per day',String(u.meals),[3,4,5,6].map(n=>[String(n),String(n)]),v=>u.meals=+v);
   }
-  el('p',g?'Per meal target: '+g.calories+' kcal, '+g.protein+' g protein, '+g.carbs+' g carbs, '+g.fat+' g fat.':'Set up your calorie plan on the Body tab to match recipes to your macros.',panel,'recipe-meta');
+  el('p',g?'Per meal target: '+g.calories+' kcal, '+g.protein+' g protein, '+g.carbs+' g carbs, '+g.fat+' g fat.':'Set up your calorie plan on the Nutrition tab to match recipes to your macros.',panel,'recipe-meta');
   if(u.key===recipeKey())drawRecipes(results);else reload();
 }

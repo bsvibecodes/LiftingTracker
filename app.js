@@ -64,8 +64,9 @@ const localDate = (d = new Date()) => [d.getFullYear(), String(d.getMonth()+1).p
 const uid = () => crypto.randomUUID ? crypto.randomUUID() : Date.now()+'-'+Math.random().toString(36).slice(2);
 const days = Object.keys(P);
 const dayNames = {Mon:'Monday',Tue:'Tuesday',Wed:'Wednesday',Thu:'Thursday',Fri:'Friday',Sat:'Saturday',Sun:'Sunday'};
-const pages = ['Train','Body','Recipes','Progress','History','Settings'];
+const pages = ['Home','Train','Body','Progress','Settings'];
 const icons = {
+  Home:'M3 10 12 3l9 7v11h-6v-7H9v7H3z',
   Recipes:'M7 3v8m-3-8v5a3 3 0 0 0 6 0V3M7 11v10M18 3c-3 2-3 8 0 10v8',
   Train:'M3 9v6M6 6v12M18 6v12M21 9v6M6 12h12',
   Body:'M12 4a3 3 0 1 0 0 6 3 3 0 0 0 0-6M5 20c0-4 3-7 7-7s7 3 7 7',
@@ -73,16 +74,16 @@ const icons = {
   History:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v5l3 3',
   Settings:'M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4'
 };
-let page = 'Train', date = localDate(), day = ['Mon','Mon','Tue','Wed','Fri','Fri','Sat'][new Date().getDay()];
+let page = 'Home', date = localDate(), day = ['Mon','Mon','Tue','Wed','Fri','Fri','Sat'][new Date().getDay()];
 let db, state, writeChain = Promise.resolve(), timerEnd = 0, restSeconds = 240, installPrompt;
 let accessToken = '', tokenExpires = 0, googleLoading;
 let cloudBaseline = new Map(), cloudTimer, cloudBusy = false, cloudAgain = false, cloudMessage = '';
 const emptyState = () => ({version:1,sessions:{},body:{},photos:[],seedHistory:[],planWeights:{},settings:{sheetId:'',clientId:DEFAULT_CLIENT_ID}});
 let noticeTimer, activeConfirm=null;
-function notify(text) {
+function notify(text,duration=5000) {
   clearTimeout(noticeTimer);
   $('notice').textContent=text||'';
-  if(text)noticeTimer=setTimeout(()=>{$('notice').textContent='';},5000);
+  if(text)noticeTimer=setTimeout(()=>{$('notice').textContent='';},duration);
 }
 // Confirmations wait for an explicit response.
 function askConfirm(message) {
@@ -149,7 +150,7 @@ function activeSplitId(){
   return state.programSlots?.[state.activeSplit]?.id??state.activeSplit??0;
 }
 function session() {
-  const key = date+'_'+day+(activeSplitId()?'_split'+activeSplitId():'');
+  const key = sessionId(date,day);
   return state.sessions[key] ||= {date,day,variants:{},sets:{}};
 }
 function estimate(w,r) {
@@ -161,13 +162,13 @@ function estimate(w,r) {
 function nav() {
   $('navigation').replaceChildren();
   for (const name of pages) {
-    const b = button('', $('navigation'), () => {closePhotoWall();page=name;notify('');render();window.scrollTo(0,0);});
+    const b = button('', $('navigation'), () => {goTo(name,true);});
     const icon=el('span',null,b,'nav-icon');icon.setAttribute('aria-hidden','true');
     icon.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="'+icons[name]+'"/></svg>';
-    el('span',name,b);
-    if (page===name) b.setAttribute('aria-current','page');
+    el('span',name==='Body'?'Nutrition':name,b);
+    if (mainPage()===name) b.setAttribute('aria-current','page');
   }
-  $('crumb').textContent=page;
+  $('crumb').textContent=page==='Body'?'Nutrition':page==='Home'?'Today':page;
   updateCloudStatus();
 }
 function updateCloudStatus() {
@@ -190,7 +191,8 @@ function render() {
   $('once-editor')?.close();
   applyProgram();
   nav(); $('view').replaceChildren();
-  ({Train:train,Body:body,Recipes:recipesPage,Progress:progress,History:historyPage,Settings:settings,Photos:photoWall}[page])();
+  sectionNavigation();
+  ({Home:todayPage,Train:train,Body:body,Recipes:recipesPage,Progress:progress,Measurements:()=>measurements(bodyDate||localDate()),History:historyPage,Settings:settings,Photos:photoWall}[page])();finishView();
 }
 const RDL='Romanian Deadlift';
 function pullType(name){
@@ -336,18 +338,19 @@ function weekDate(code){
   return localDate(d);
 }
 function trainingTitle(){
-  return window.trainingFirstName?'Welcome, '+window.trainingFirstName:'Training';
+  return P[day]?.[0]||'Training';
 }
 window.addEventListener('training-profile',()=>{
   const heading=$('training-heading');
   if(heading)heading.textContent=trainingTitle();
+  if($('welcome-name'))$('welcome-name').textContent=greeting();
 });
 // One-time accessories live inside the selected session, never the program.
 function workoutKey(ex,s,i){
   return (ex.once?'@once:'+ex.once.id:variantName(ex,s))+'|'+i;
 }
 function sessionPlan(s){
-  const plan=P[s.day][1].slice();
+  const plan=(s.variants.layout?.copy||P[s.day][1]).slice();
   for(const item of Object.values(s.variants.once||{})){
     if(item.removed)continue;
     const ex={n:item.name,once:item,s:Array.from({length:item.count},()=>({r:''}))};
@@ -356,7 +359,7 @@ function sessionPlan(s){
       plan.push(ex);
     else plan[index]=ex;
   }
-  return plan;
+  return arrange(plan,s);
 }
 function saveAccessory(s,item){
   const items=s.variants.once ||= {};
@@ -374,7 +377,7 @@ function accessoryEditor(s,base){
   const heading=el('h2',base?'Substitute exercise':'Add exercise',form);
   heading.id='once-heading';d.setAttribute('aria-labelledby',heading.id);
   el('p',(base?'Replacing '+variantName(base,s)+' · ':'')+displayDate(s.date)+' only · Accessories',form,'muted');
-  const input=field(form,'Exercise name','text','');
+  const input=field(form,'Exercise name','text',base?pref('alternatives',{})[base.n]||'':'');
   input.required=true;input.maxLength=80;input.placeholder='Pull-ups';
   const list=el('datalist',null,form);list.id='once-names';input.setAttribute('list',list.id);
   const norm=n=>n.toLowerCase().replace(/[\s\-_.]+/g,'');
@@ -435,7 +438,7 @@ function setWeightLabel(x){
   return x.mode==='bw'?'BW':x.mode==='plus'?'BW + '+x.w+' lb':x.w+' lb';
 }
 function train() {
-  hero('WORKOUT LOG',trainingTitle(),'Log your sets, take a rest, and review your session.');
+  hero('WORKOUT LOG',trainingTitle(),'');
   $('view').querySelector('h1').id='training-heading';
   if(!days.length){
     const c=card($('view'),'Set up your split');
@@ -466,6 +469,7 @@ function train() {
     el('p',ex.s.length+(ex.s.length===1?' set':' sets')+' · '+(ex.once?
       ({bw:'Bodyweight',plus:'Bodyweight + added weight',lb:'Accessory'})[ex.once.mode]:ranges.join(' then ')+' reps'),title);
     title.style.overflowWrap='anywhere';
+    const past=priorSets(name,ex.once?.mode,s.date);exerciseTools(c,hd,s,ex,index,plan,name,past);
     workoutControls(c,s,ex);
     if(ex.n===fl) el('p','Kelso shrugs are your finisher on each set.',c,'muted');
     if(pullType(ex.n)){
@@ -498,15 +502,15 @@ function train() {
       const last=Object.values(state.sessions).filter(p=>p.day===day && p.date<date && p.sets[key]?.done).sort((a,b)=>b.date.localeCompare(a.date))[0]?.sets[key];
       const item=ex.once;
       const x=s.sets[key] ||= item ? {
-        id:uid(),n:name,once:true,mode:item.mode,w:item.mode==='bw'?0:'',r:'',
+        id:uid(),n:name,once:true,mode:item.mode,w:item.mode==='bw'?0:target.copyWeight??'',r:target.copyReps??'',
         done:false,top:false,paused:false,synced:false,
         notes:[item.mode==='bw'?'Bodyweight':item.mode==='plus'?'Bodyweight + added lb':'',
           item.original?'Instead of '+item.original:'One-time accessory'].filter(Boolean).join(' · ')
-      } : {id:uid(),n:name,w:last?.w ?? (activeSplitId()?undefined:state.planWeights?.[day]?.[index]?.[i]) ?? '',r:'',done:false,top:false,paused:name===pb,synced:false};
+      } : {id:uid(),n:name,w:target.copyWeight??last?.w ?? (activeSplitId()?undefined:state.planWeights?.[day]?.[P[day][1].findIndex(a=>a.n===ex.n)]?.[i]) ?? '',r:target.copyReps??'',done:false,top:false,paused:name===pb,synced:false};
       const row=el('div',null,rows,'set-row');
       el('span','Set '+(i+1),row,'set-label');
       const w=field(row,item?.mode==='plus'?'Added lb':item?.mode==='bw'?'Weight':'Pounds','number',x.w);w.min='0';w.step='0.5';w.inputMode='decimal';
-      const r=field(row,'Reps','number',x.r);r.min='0';r.step='1';r.placeholder=target.r;r.inputMode='numeric';
+      const r=field(row,'Reps','number',x.r);r.min='1';r.step='1';r.placeholder=target.r;r.inputMode='numeric';
       w.disabled=r.disabled=!!x.synced;
       if(item?.mode==='bw'){w.type='text';w.value='BW';w.disabled=true;}
       if(item)r.min='1';
@@ -514,17 +518,19 @@ function train() {
         if(item && !x.done && (+r.value<1 || (item.mode==='plus' && !(+w.value>0)))){
           notify('Enter positive reps and any added weight.');return;
         }
-        if(!x.done && (r.value==='' || !Number.isInteger(+r.value) || +r.value<0 || (item?.mode!=='bw' && (w.value==='' || !Number.isFinite(+w.value) || +w.value<0)))) {
+        if(!x.done && (r.value==='' || !Number.isInteger(+r.value) || +r.value<1 || (item?.mode!=='bw' && (w.value==='' || !Number.isFinite(+w.value) || +w.value<0)))) {
           notify('Enter a valid weight and rep count first.');r.focus();return;
         }
         x.w=item?.mode==='bw'?0:+w.value;x.r=+r.value;x.done=!x.done;x.at=Date.now();
-        if(x.done)renewOnSave();
-        persist(); if(x.done){armAlarm();timerEnd=Date.now()+restSeconds*1000;notify('Set logged on this device.');}
+        if(!x.done){x.record=false;if(s.variants.layout){s.variants.layout.end=0;s.variants.layout.at=Date.now();}}
+        if(x.done){x.splitLabel=P[day][0];renewOnSave();completed(s,x,plan);}
+        persist(); if(x.done){armAlarm();timerEnd=Date.now()+restSeconds*1000;notify(x.record?'Personal record · '+name+' · '+setWeightLabel(x)+' × '+x.r:'Set saved');}
         render();
       },'check');
       check.setAttribute('aria-label','Set '+(i+1)+' done');check.setAttribute('aria-pressed',String(x.done));check.disabled=!!x.synced;
       const update=()=>{x.w=item?.mode==='bw'?0:w.value===''?'':+w.value;x.r=r.value===''?'':+r.value;x.at=Date.now();persist();};
       w.onchange=r.onchange=update;
+      setTools(rows,w,r,check,x,i,past[i],name,update);
       const showTop=i===0&&hasTop(name);
       if(!showTop&&!x.synced)return;
       const extras=el('div',null,rows,'set-extra');
@@ -535,12 +541,13 @@ function train() {
       if(x.synced)el('span','In your sheet',extras,'muted');
     });
     const updateMark=()=>{const done=keys.every(k=>s.sets[k]?.done);marker.textContent=done?'✓':String(index+1);marker.className='num'+(done?' done':'');};
-    updateMark();
-    const last=ex.once?allRecords().filter(x=>x.once&&x.n===name&&x.mode===ex.once.mode).sort((a,b)=>b.date.localeCompare(a.date))[0]:previous(name);if(last)el('p','Last logged: '+setWeightLabel(last)+' × '+last.r+' · '+displayDate(last.date),c,'meta');
+    updateMark();foldExercise(c,hd,keys.every(k=>s.sets[k]?.done),name);
+    
   });
   button('＋ Add exercise',stack,()=>accessoryEditor(s,null),'wide');
   const overview=card(support,'Session overview','session-panel');
   const done=plan.reduce((n,ex)=>n+ex.s.filter((_,i)=>s.sets[workoutKey(ex,s,i)]?.done).length,0),total=plan.reduce((n,e)=>n+e.s.length,0);
+  sessionHeader(s,done,total);
   el('div',done+' / '+total,overview,'stat');
   el('p','Sets logged',overview,'muted');
   const bar=el('div',null,overview,'progress-track');el('i',null,bar).style.width=(total?done/total*100:0)+'%';
@@ -563,7 +570,7 @@ function train() {
   const display=el('div',null,plate,'plate');
   const result=el('p','Enter a total to see plates per side.',plate,'muted');
   input.oninput=()=>{
-    display.replaceChildren();let remaining=(+input.value-45)/2;
+    display.replaceChildren();if(+input.value>5000){result.textContent='Check the weight.';return;}let remaining=(+input.value-45)/2;
     if(input.value===''||remaining<0){result.textContent='Enter at least 45 lb.';return;}
     for(const weight of [45,35,25,10,5,2.5]) while(remaining>=weight){el('span',weight,display);remaining-=weight;}
     result.textContent=remaining?'Unmatched per side: '+remaining+' lb':'Plates per side';
@@ -639,7 +646,7 @@ function updateTimer() {
     rungFor=timerEnd;
     if(now-timerEnd<60000)startAlarm();
   }
-  const d=$('timer-display');if(!d)return;
+  floatingTimer(now,running);const d=$('timer-display');if(!d)return;
   const mode=!timerEnd?'idle':running?'running':'complete';
   const panel=d.parentElement;
   if(panel.dataset.mode!==mode)panel.dataset.mode=mode;
@@ -819,21 +826,31 @@ function foodSearch(parent,save){
   function cancel(){
     version++;clearTimeout(timer);request?.abort();close();
   }
+  barcodeLookup(parent,choose);
   function choose(choice){
+    if(choice.barcode)raw.checked=false;
     cancel();selected=true;items=[];query.value=choice.name;
     status.textContent='';results.replaceChildren();
     el('p',servingText(choice),results,'muted');
     const weight=field(results,raw.checked?'Raw weight (g)':'Weight (g)','number','');
     weight.step='any';weight.min='0';weight.inputMode='decimal';
     if(choice.serving)weight.placeholder=String(Number(choice.serving.grams.toFixed(2)));
+    const units=pick(results,'Unit',['g','oz','cups','servings'],'g',update);
+    const conversion=field(results,'Grams per cup or serving (from label)','number','');
+    conversion.hidden=true;conversion.parentElement.hidden=true;conversion.oninput=update;
+    weight.parentElement.firstChild.textContent=raw.checked?'Raw quantity':'Quantity';
+    el('p',/\b(raw|uncooked)\b/i.test(choice.name)?'Raw':/\b(cooked|baked|roasted|boiled|fried)\b/i.test(choice.name)?'Cooked':'Preparation unspecified · check the label',results,'muted');
     const preview=el('p','',results,'muted');
     preview.setAttribute('role','status');
     const add=button('Log weighed food',results,()=>{
       const portion=update();
-      if(selected&&portion){selected=false;add.disabled=true;save(portion);}
+      if(selected&&portion){selected=false;add.disabled=true;save(portion,false,choice.name+' · '+weight.value+' '+units.value);}
     },'primary');
     function update(){
-      const p=foodPortion(choice.values,Number(weight.value));
+      const unit=units.value, needs=unit==='cups'||(unit==='servings'&&!choice.serving);
+      conversion.hidden=conversion.parentElement.hidden=!needs;
+      const factor=needs?+conversion.value:unit==='oz'?GRAMS_PER_OZ:unit==='servings'?choice.serving.grams:1;
+      const p=foodPortion(choice.values,+weight.value>0&&factor>0?factor*Number(weight.value):0);
       add.disabled=!p;
       preview.textContent=p?p.calories+' kcal · '+p.protein+' g protein · '+p.carbs+' g carbs · '+p.fat+' g fat':'';
       return p;
@@ -984,6 +1001,11 @@ function showScan(){
   render();
   $('meal-scan-heading')?.scrollIntoView({block:'center'});
 }
+function cancelMealPhoto(job){
+  if(scan!==job)return;
+  clearScan();
+  notify('Macros unchanged.',3000);
+}
 function scanError(job,message){
   if(scan!==job)return;
   scanBusy=false;job.message=message;rememberScan();showScan();
@@ -1054,35 +1076,44 @@ function reviewMeal(job,jpeg){
     if(!readWeight())return;
     close();delete job.jpeg;rememberScan();openMealCamera(job);
   });
-  function cancel(){close();delete job.jpeg;scanError(job,'Macros unchanged.');}
+  function cancel(){close();cancelMealPhoto(job);}
   button('Cancel',actions,cancel);
   dialog.oncancel=e=>{e.preventDefault();cancel();};
   dialog.showModal();
 }
-function nativeMealCamera(job){
+function openMealCamera(job){
+  return openTrackerCamera({
+    label:'Food camera',hint:'Fit the whole meal in the frame.',
+    current:()=>job===scan,cancel:()=>cancelMealPhoto(job),
+    process:source=>mealJPEG(source,source.videoWidth||source.width,source.videoHeight||source.height),
+    accept:jpeg=>reviewMeal(job,jpeg),
+    fail:()=>scanError(job,'Unable to open the image. Try taking another photo.')
+  });
+}
+function phoneCapture(options){
   // Keep this input outside the view that cloud sync can redraw.
   const input=el('input',null,document.body);
   input.type='file';input.accept='image/*';input.hidden=true;input.setAttribute('capture','environment');
-  input.oncancel=()=>{input.remove();scanError(job,'Macros unchanged.');};
+  input.oncancel=()=>{input.remove();options.cancel();};
   input.onchange=async()=>{
     const file=input.files?.[0];input.remove();
-    if(job!==scan)return;
+    if(!options.current())return;
     let bitmap;
     try{
       bitmap=await createImageBitmap(file,{resizeQuality:'medium'});
-      if(job!==scan)return;
-      const jpeg=mealJPEG(bitmap,bitmap.width,bitmap.height);
+      if(!options.current())return;
+      const result=options.process(bitmap);
       bitmap.close?.();bitmap=null;
-      reviewMeal(job,jpeg);
-    }catch{scanError(job,'Unable to open the image. Try taking another photo.');}
+      options.accept(result);
+    }catch{options.fail();}
     finally{bitmap?.close?.();}
   };
   input.click();
 }
-async function openMealCamera(job){
-  if(!navigator.mediaDevices?.getUserMedia||!window.HTMLDialogElement){nativeMealCamera(job);return;}
+async function openTrackerCamera(options){
+  if(!navigator.mediaDevices?.getUserMedia||!window.HTMLDialogElement){phoneCapture(options);return;}
   const dialog=el('dialog',null,document.body,'confirm-dialog');
-  dialog.setAttribute('aria-label','Food camera');
+  dialog.setAttribute('aria-label',options.label);
   const video=el('video',null,dialog);
   video.autoplay=true;video.muted=true;video.playsInline=true;
   video.style.cssText='display:block;width:100%;max-height:55vh;border-radius:12px;object-fit:contain';
@@ -1094,26 +1125,26 @@ async function openMealCamera(job){
     closed=true;stop();window.removeEventListener('pagehide',close);
     if(dialog.open)dialog.close();dialog.remove();
   }
-  function cancel(){close();scanError(job,'Macros unchanged.');}
+  function cancel(){close();options.cancel();}
   dialog.oncancel=e=>{e.preventDefault();cancel();};
   window.addEventListener('pagehide',close);
   const capture=button('Capture',actions,()=>{
-    if(scan!==job){close();return;}
+    if(!options.current()){close();return;}
     try{
-      const jpeg=mealJPEG(video,video.videoWidth,video.videoHeight);
-      close();reviewMeal(job,jpeg);
+      const result=options.process(video);
+      close();options.accept(result);
     }catch{info.textContent='Camera is not ready. Try again.';}
   },'primary');
   capture.disabled=true;
   button('Cancel',actions,cancel);
-  button('Use phone camera',actions,()=>{close();nativeMealCamera(job);});
+  button('Use phone camera',actions,()=>{close();phoneCapture(options);});
   try{
     dialog.showModal();
     stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:960}},audio:false});
-    if(closed||job!==scan){close();return;}
+    if(closed||!options.current()){close();return;}
     video.srcObject=stream;await video.play();
     if(closed)return;
-    capture.disabled=false;info.textContent='Fit the whole meal in the frame.';
+    capture.disabled=false;info.textContent=options.hint;
   }catch{
     stop();capture.remove();video.remove();
     info.textContent='Camera preview unavailable. Use your phone camera instead.';
@@ -1146,7 +1177,10 @@ function savedButton(btn,saved,valid=true){
 }
 function body() {
   const when=bodyDate||localDate();
-  hero('DAILY LOG','Body','Keep optional daily notes and measurements on this device.');
+  hero('DAILY LOG','Nutrition','');
+
+  if(nutritionView==='Plan'){planCard(el('div',null,$('view'),'section-gap'));return;}
+
   const c=card($('view'),'Daily entry');
   const d=field(c,'Date','date',when);d.onchange=()=>{if(d.value){bodyDate=d.value===localDate()?'':d.value;render();}};
   const data=state.body[when]||{};
@@ -1166,6 +1200,7 @@ function body() {
   const saveEntry=button('Save daily entry',c,()=>{
     if(Object.values(fields).some(i=>i.value!=='' && (+i.value<0 || !Number.isFinite(+i.value)))){notify('Enter valid positive values.');return;}
     const entry=Object.fromEntries(Object.entries(fields).filter(([,i])=>i.value!=='').map(([k,i])=>[k,+i.value]));
+    if(!retainDiary(when,entry))return;
     entry.at=Date.now();
     renewOnSave();
     return saveForm(saveEntry,state.body,{[when]:entry},'Daily entry saved on this device.');
@@ -1173,18 +1208,26 @@ function body() {
   const updateEntry=()=>{
     const pairs=Object.entries(fields);
     const valid=pairs.every(([,i])=>i.validity.valid);
-    const same=pairs.every(([k,i])=>i.value===''?data[k]==null||data[k]==='':data[k]!=null&&data[k]!==''&&+i.value===+data[k]);
+    const same=pairs.every(([k,i])=>i.value===''?state.body[when]?.[k]==null||state.body[when]?.[k]==='':state.body[when]?.[k]!=null&&state.body[when][k]!==''&&+i.value===+state.body[when][k]);
     savedButton(saveEntry,valid&&same&&!!state.body[when],valid&&!same);
   };
   for(const input of Object.values(fields))input.addEventListener('input',updateEntry);
+  for(const input of Object.values(fields))input.addEventListener('change',()=>{
+    if(!Object.values(fields).every(i=>i.validity.valid))return;
+    const next=Object.fromEntries(Object.entries(fields).filter(([,i])=>i.value!=='').map(([k,i])=>[k,+i.value]));
+    if(!retainDiary(when,next)){input.value=state.body[when]?.[Object.keys(fields).find(k=>fields[k]===input)]??'';return;}
+    state.body[when]={...next,at:Date.now()};persist();savedButton(saveEntry,true);
+  });
   updateEntry();
   const send = button('Send entry to Nutrition sheet',c,async()=>{
     send.disabled=true; status.textContent='Sending to Nutrition sheet…';
     try { await syncBody(status); } finally { send.disabled=false; }
   },'section-gap');
   const status=el('p','',c,'inline-status'); status.id='nutrition-send-status'; status.setAttribute('role','status');
-  const food=card($('view'),'Add food','section-gap');
+  const food=card($('view'),'Add food','section-gap');food.id='quick-food';
+  pick(food,'Meal',meals,mealSlot,v=>mealSlot=v);
   foodSearch(food,addFood);
+  const foodName=field(food,'Food name (optional)','text','');
   el('h3','Manual entry or photo',food,'section-gap').id='meal-scan-heading';
   const current=scan?.when===when?scan:null;
   if(current?.message){
@@ -1218,13 +1261,11 @@ function body() {
     if(!added.length||added.some(([,i])=>!(+i.value>=0&&Number.isFinite(+i.value)))){notify('Enter at least one positive number.');return;}
     addFood(Object.fromEntries(added.map(([key,input])=>[key,Number(input.value)])),true);
   },'primary section-gap');
-  function addFood(portion,manual=false) {
-    const next={...state.body[when]};
-    for(const [key,value] of Object.entries(portion))next[key]=Math.round((Number(next[key]||0)+value)*10)/10;
-    renewOnSave();next.at=Date.now();state.body[when]=next;if(manual&&current===scan&&!scanBusy)clearScan();
-    persist();render();notify(when===localDate()?'Food added to today’s totals.':'Food added to totals for '+displayDate(when)+'.');
+  function addFood(portion,manual=false,title='') {
+    if(manual&&current===scan&&!scanBusy)clearScan();
+    diaryChange(when,[{name:title||foodName.value.trim()||'Manual entry',meal:mealSlot,...portion}]);
   }
-  planCard(el('div',null,$('view'),'section-gap'));
+  diaryPanel(when,food);
 }
 
 function progressPhotos(parent) {
@@ -1361,7 +1402,7 @@ async function migrateLegacyPhotos(manual=false) {
 }
 window.addEventListener('online',()=>void migrateLegacyPhotos());
 function photoWall() {
-  if(!wallUnlocked){hero('PROGRESS','Photos','Open your photo wall from Body to verify your identity.');return;}
+  if(!wallUnlocked){hero('PROGRESS','Photos','Open your photo wall from Measurements to verify your identity.');return;}
   wallObserver?.disconnect();wallObserver=null;
   const epoch=wallEpoch;
   hero('PRIVATE PROGRESS','Photo wall','This wall locks when you leave it.');
@@ -1383,6 +1424,7 @@ function photoWall() {
     wallLoads.get(photo.id).then(url=>{if(url&&wallUnlocked&&epoch===wallEpoch){img.src=url;img.hidden=false;placeholder.remove();}})
       .catch(()=>{placeholder.textContent='Photo unavailable. Lock and reopen the wall to retry.';});
   };
+  comparePhotos(grid,photos,load);
   if('IntersectionObserver' in window)wallObserver=new IntersectionObserver(entries=>{
     for(const e of entries)if(e.isIntersecting){wallObserver?.unobserve(e.target);e.target.loadPhoto?.();}
   },{rootMargin:'200px'});
@@ -1403,14 +1445,14 @@ window.addEventListener('pagehide',()=>{closePhotoWall();if(page==='Photos'){pag
 $('auth-btn')?.addEventListener('click',()=>{if(page==='Photos'){closePhotoWall();page='Progress';render();}},{capture:true});
 
 function chart(parent,points,byDate=false) {
-  if(points.length<2){el('p','Log at least two dates to see a chart.',parent,'muted');return;}
+  if(points.length<2){el('p',points.length?'Log one more day or widen the date range.':'No records in this range. Log this exercise or choose All.',parent,'muted');return;}
   const values=points.map(p=>p.value),lo=Math.min(...values),hi=Math.max(...values),w=600,h=120;
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 '+w+' '+h);svg.setAttribute('class','chart');svg.setAttribute('role','img');svg.setAttribute('aria-label',byDate?'Bodyweight in pounds over time':'Trend over time');
   const start=Date.parse(points[0].date),span=Date.parse(points.at(-1).date)-start;
   const position=(p,i)=>byDate&&span>0?(Date.parse(p.date)-start)/span:i/(points.length-1);
   const line=document.createElementNS(svg.namespaceURI,'polyline');
   line.setAttribute('points',points.map((p,i)=>(8+position(p,i)*(w-16))+','+(hi===lo?h/2:h-8-(p.value-lo)/(hi-lo)*(h-16))).join(' '));
-  line.setAttribute('fill','none');line.setAttribute('stroke','#ffd66e');line.setAttribute('stroke-width','3');line.setAttribute('stroke-linejoin','round');svg.append(line);parent.append(svg);
+  line.setAttribute('fill','none');line.setAttribute('stroke','#ffd66e');line.setAttribute('stroke-width','3');line.setAttribute('stroke-linejoin','round');svg.append(line);parent.append(svg);chartCursor(parent,svg,points,position);
   el('p',displayDate(points[0].date)+' – '+displayDate(points.at(-1).date)+(byDate?' · Range ':' · ')+lo+'–'+hi+' lb',parent,'muted');
 }
 // Calorie and macro plan (pounds). The maths lives in plan.js.
@@ -1520,7 +1562,8 @@ function activityEditor(parent,d,draw){
   const a=Planner.ACTIVITY[d.activity];
   const info=estimateActivity(input.value);
   note.textContent=a?a.label.split(' (')[0]+' · ×'+a.factor+(info.summary?' · '+info.summary:''):
-    input.value?'Add training days and durations or choose a multiplier below.':'Rule-based estimate on this device.';
+    input.value?'Add training days and durations or choose a multiplier below.':'';
+  note.hidden=!note.textContent;
   const manual=el('details',null,panel);
   el('summary','Adjust multiplier',manual);
   for(const [key,item] of Object.entries(Planner.ACTIVITY)){
@@ -1774,7 +1817,7 @@ function bodyweightGraph(stack){
     const today=localDate();
     const points=Object.entries(history())
       .map(([date,row])=>({date,value:Number(row.weight)}))
-      .filter(p=>p.date<=today&&Number.isFinite(Date.parse(p.date))&&Number.isFinite(p.value)&&p.value>0)
+      .filter(p=>inRange(p.date)&&p.date<=today&&Number.isFinite(Date.parse(p.date))&&Number.isFinite(p.value)&&p.value>0)
       .sort((a,b)=>a.date.localeCompare(b.date));
     stats.replaceChildren();
     const last=points.at(-1);
@@ -1791,7 +1834,7 @@ function bodyweightGraph(stack){
         el('p','Latest weigh-in · '+displayDate(last.date),stats,'muted');
       }
     }
-    if(points.length<2)el('p',last?'Log one more day to see your trend.':'Log your weight on two dates in Body to see your trend.',stats,'muted');
+    if(points.length<2)el('p',last?'Log one more day to see your trend.':'Log your weight on two dates in Nutrition to see your trend.',stats,'muted');
     else chart(stats,points,true);
   }
   draw();
@@ -1803,7 +1846,8 @@ function bodyweightGraph(stack){
 function progress() {
   hero('LIFTING TRENDS','Progress','Estimated one-rep maximums and bodyweight over time.');
   const stack=el('div',null,$('view'),'stack');
-  const records=allRecords().filter(x=>!x.once);
+  insights(stack);
+  const records=allRecords().filter(x=>!x.once&&inRange(x.date));
   for(const lift of LIFTS){
     const c=card(stack,lift);
     const bench=lift==='Bench',dead=lift==='Deadlift';
@@ -1838,13 +1882,12 @@ function progress() {
   bodyweightGraph(stack);
   progressPhotos(stack);
 }
-function historyPage() {
-  hero('TRAINING RECORDS','History','Review imported history and sets logged on this device.');
+function historyTable(records) {
   const c=card($('view'),'Logged sets'),wrap=el('div',null,c,'table-wrap'),table=el('table',null,wrap);
   const head=el('tr',null,el('thead',null,table));for(const h of ['Date','Exercise','Weight','Reps','Sets','Source'])el('th',h,head);
   const tb=el('tbody',null,table);
   const groups=new Map();
-  for(const x of allRecords().sort((a,b)=>b.date.localeCompare(a.date))) {
+  for(const x of records.sort((a,b)=>b.date.localeCompare(a.date))) {
     const key=[x.date,x.n,x.mode||'lb',+x.w,+x.r].join('|');
     const g=groups.get(key)||groups.set(key,{...x,count:0,sources:new Set()}).get(key);
     g.count+=+x.count||1;g.sources.add(x.imported?'Claude import':x.synced?'Sheet':'Local');
@@ -2683,7 +2726,7 @@ function programEditor(stack){
     el('p',state.splitGuide.macros,guide,'quiz-highlight');
 
   }
-  el('p','One exercise per line, such as “Flat bench: 1x2-4, 2x5-7”. Leave rest days empty.',c,'muted');
+  el('p','Open a day to edit exercises. Save your program below.',c,'muted');
   const inputs=WEEK.map(d=>{
     const {toggle:title,panel:box}=splitDay(c,d,P[d]?.[0]||'Rest','program');
     const name=field(box,'Day name','text',P[d]?.[0]||'');
@@ -2692,6 +2735,7 @@ function programEditor(stack){
     name.oninput=list.oninput=()=>{title.textContent=dayNames[d]+' · '+(name.value.trim()||(list.value.trim()?'Workout':'Rest'));};
     return {d,name,list};
   });
+  buildDays(inputs);
   const save=(plan,guide=null,nutrition=null)=>{
     if(switching||stamp!==state.programAt)return;
     const next=slots.slice();
@@ -2704,7 +2748,7 @@ function programEditor(stack){
   const saveProgram=button('Save program',actions,()=>{
     try{
       const plan={};
-      for(const {d,name,list} of inputs){const ex=parseDay(list.value,d);if(ex.length)plan[d]=[name.value.trim()||'Workout',ex];}
+      for(const {d,name,list} of inputs){const ex=parseDay(list.value,d);if(ex.some(x=>/^[=+@-]|\|/.test(x.n))||new Set(ex.map(x=>x.n.toLowerCase())).size!==ex.length)throw Error(d+': Use unique plain exercise names.');if(ex.length)plan[d]=[name.value.trim()||'Workout',ex];}
       if(!Object.keys(plan).length&&Object.keys(P).length)throw new Error('Add at least one exercise first.');
       save(plan,state.splitGuide);
     }catch(e){notify(e.message);}
@@ -2927,12 +2971,14 @@ window.workspace={
     clearScan();location.reload();
     return true;
   },
-  export:()=>({photos:state.photos.filter(p=>p.driveId).map(({id,driveId,pose,date,name})=>({id,driveId,pose,date,name})),sessions:state.sessions,body:state.body,sheetLifts:state.sheetLifts||null,aiUse:state.aiUse||null,nutritionPlan:state.nutritionPlan||null,recipeRatings:state.recipeRatings||null,program:state.program||null,programSlots:state.programSlots||null,activeSplit:state.activeSplit||0,splitGuide:state.splitGuide||null,programAt:state.programAt||0}),
+  export:()=>({preferences:state.preferences||{},photos:state.photos.filter(p=>p.driveId).map(({id,driveId,pose,date,name})=>({id,driveId,pose,date,name})),sessions:state.sessions,body:state.body,sheetLifts:state.sheetLifts||null,aiUse:state.aiUse||null,nutritionPlan:state.nutritionPlan||null,recipeRatings:state.recipeRatings||null,program:state.program||null,programSlots:state.programSlots||null,activeSplit:state.activeSplit||0,splitGuide:state.splitGuide||null,programAt:state.programAt||0}),
   merge(remote){
     let changed=false;
     const take=(to,key,v)=>{if(v && (!to[key] || (v.at||0)>(to[key].at||0))){to[key]=v;changed=true;}};
+    for(const [id,v] of Object.entries(remote.preferences||{}))take(state.preferences||={},id,v);
     for(const [id,s] of Object.entries(remote.sessions||{})){
       const mine=state.sessions[id]||={date:s.date,day:s.day,variants:s.variants||{},sets:{}};
+      if(s.variants?.layout)take(mine.variants,'layout',s.variants.layout);
       if(s.variants?.once){
         const items=(mine.variants ||= {}).once ||= {};
         for(const [id,item] of Object.entries(s.variants.once))take(items,id,item);
@@ -2942,6 +2988,7 @@ window.workspace={
     for(const [d,v] of Object.entries(remote.body||{}))take(state.body,d,v);
     for(const [id,v] of Object.entries(remote.recipeRatings||{}))take(state.recipeRatings||={},id,v);
     for(const p of remote.photos||[])if(p.driveId&&!state.photos.some(x=>x.driveId===p.driveId)){state.photos.push({id:p.driveId,driveId:p.driveId,pose:p.pose,date:p.date,name:p.name});changed=true;}
+    if(remote.preferences?.rest)restSeconds=pref('rest',240);
     if((remote.sheetLifts?.at||0)>(state.sheetLifts?.at||0)){state.sheetLifts=remote.sheetLifts;changed=true;}
     const use=remote.aiUse;
     if(use?.day===localDate()&&use.count>photosUsed()){state.aiUse=use;changed=true;}
@@ -2957,7 +3004,7 @@ async function start(){
     state={...base,...saved,settings:{...base.settings,...(saved.settings||{})}};
     applyProgram();
     const todayCode=WEEK[(new Date().getDay()+6)%7];if(P[todayCode])day=todayCode;
-    restoreScan();render();
+    initExtras();restoreScan();if(!scan)chooseLanding();render();
     if(scan)$('meal-scan-heading')?.scrollIntoView({block:'center'});
     loadGoogle().catch(()=>{});
     window.workspaceReady=true;
@@ -2969,7 +3016,8 @@ let openedOn=localDate();
 function rollOver(){
   const today=localDate();
   if(!state||today===openedOn||document.visibilityState!=='visible')return;
-  if(!datePicked){date=today;const code=WEEK[(new Date().getDay()+6)%7];if(P[code])day=code;render();}
+  if(!datePicked||page==='Home'){datePicked=false;date=today;const code=WEEK[(new Date().getDay()+6)%7];if(P[code])day=code;render();}
+
   openedOn=today;
 }
 document.addEventListener('visibilitychange',rollOver);

@@ -40,6 +40,7 @@ let pendingWrite = null;
 function setStatus(title, detail) {
   if (syncStatus) syncStatus.textContent = title;
   if (syncDetail) syncDetail.textContent = detail;
+  window.dispatchEvent(new CustomEvent('workspace-status',{detail:title}));
 }
 
 function failureDetail(err) {
