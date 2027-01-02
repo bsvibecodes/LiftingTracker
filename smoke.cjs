@@ -37,5 +37,11 @@ page='Progress';render();assert.ok(findButton('1M'));findButton('1M').onclick();
 page='Settings';render();assert.ok(findButton('Copy day'));
 page='Recipes';recipeUI.key=recipeKey();recipeUI.list=[{name:'Soup',ingredients:[{text:'1 cup water'}],id:'s',calories:100,protein:2,carbs:7,fat:1}];render();
 assert.ok(findButton('Log portion'));findButton('Log portion').onclick();assert.equal(state.body[localDate()].calories,100);assert.equal(state.body[localDate()].weight,150);
+navigator.onLine=true;
+for(let i=0;i<5;i++)for(const name of pages){page=name;render();networkLabel();}
+assert.equal(document.body.querySelectorAll('.network-line').length,1);
+assert.equal($('network-line').textContent,'Local workspace');
+navigator.onLine=false;networkLabel();assert.ok($('network-line').textContent.startsWith('Offline'));
+assert.equal(document.body.querySelectorAll('.network-line').length,1);
 console.log('PASS six-view rendering and interaction smoke test with DOM doubles');
 `,ctx)

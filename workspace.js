@@ -484,7 +484,11 @@ function finishView(){
 function networkLabel(){
   if(!$('view'))return;
   let line=$('network-line');
-  if(!line){line=el('div','',$('main'),'network-line');$('view').before(line);}
+  if(!line){
+    line=el('div','',null,'network-line');
+    line.id='network-line';
+    $('view').before(line);
+  }
   const last=state?.lastSynced;
   line.textContent=(!navigator.onLine?'Offline · saved on device':$('sync-status')?.textContent||'Local workspace')+(last?' · Last cloud sync '+new Date(last).toLocaleString():'');
   if($('sync-help'))$('sync-help').textContent=line.textContent;
