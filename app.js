@@ -144,8 +144,11 @@ function persistRaw(schedule = false) {
   if(schedule && state.cloud?.enabled) scheduleCloud();
   return operation;
 }
+function activeSplitId(){
+  return state.programSlots?.[state.activeSplit]?.id??state.activeSplit??0;
+}
 function session() {
-  const key = date+'_'+day+(state.activeSplit?'_split'+state.activeSplit:'');
+  const key = date+'_'+day+(activeSplitId()?'_split'+activeSplitId():'');
   return state.sessions[key] ||= {date,day,variants:{},sets:{}};
 }
 function estimate(w,r) {
@@ -396,7 +399,7 @@ function train() {
     ex.s.forEach((target,i)=>{
       const key=name+'|'+i;keys.push(key);
       const last=Object.values(state.sessions).filter(p=>p.day===day && p.date<date && p.sets[key]?.done).sort((a,b)=>b.date.localeCompare(a.date))[0]?.sets[key];
-      const x=s.sets[key] ||= {id:uid(),n:name,w:last?.w ?? (state.activeSplit?undefined:state.planWeights?.[day]?.[index]?.[i]) ?? '',r:'',done:false,top:false,paused:name===pb,synced:false};
+      const x=s.sets[key] ||= {id:uid(),n:name,w:last?.w ?? (activeSplitId()?undefined:state.planWeights?.[day]?.[index]?.[i]) ?? '',r:'',done:false,top:false,paused:name===pb,synced:false};
       const row=el('div',null,rows,'set-row');
       el('span','Set '+(i+1),row,'set-label');
       const w=field(row,'Pounds','number',x.w);w.min='0';w.step='0.5';w.inputMode='decimal';
@@ -2436,10 +2439,20 @@ function splitQuiz(save,renamed){
   draw(0);dialog.showModal();
 }
 function splitName(i){return i?'My Split '+i:'My Split';}
+function emptySplit(slots){
+  let i=0;
+  while(slots.some(slot=>slot.name===splitName(i)))i++;
+  return {id:uid(),name:splitName(i),program:{},guide:null};
+}
+function withoutSplit(slots,index){
+  const next=slots.filter((_,i)=>i!==index);
+  if(!next.length)next.push(emptySplit(next));
+  return selectSplit(next,Math.min(index,next.length-1));
+}
 function savedSplits(){
-  const slots=Array.isArray(state.programSlots)?state.programSlots.slice(0,4):[];
+  const slots=Array.isArray(state.programSlots)?state.programSlots.slice(0,4).map((slot,i)=>({...slot,id:slot.id??i})):[];
   const index=slots[state.activeSplit]?state.activeSplit:0;
-  slots[index]={name:slots[index]?.name||splitName(index),program:state.program||structuredClone(P),guide:state.splitGuide||null};
+  slots[index]={id:slots[index]?.id??index,name:slots[index]?.name||splitName(index),program:state.program||structuredClone(P),guide:state.splitGuide||null};
   return {slots,index};
 }
 function selectSplit(slots,index){
@@ -2458,7 +2471,7 @@ function programEditor(stack){
       if(programValues()!==baseline&&!await askConfirm('Switch splits and discard unsaved edits to this split?'))return;
       if(stamp!==state.programAt){render();notify('Your splits have changed. Please choose again.');return;}
       const next=slots.slice();
-      if(i===next.length)next.push({name:splitName(i),program:{},guide:null});
+      if(i===next.length)next.push(emptySplit(next));
       btn.dataset.action=btn.textContent;
       await saveForm(btn,state,selectSplit(next,i),next[i].name+' selected.');
     }finally{switching=false;}
@@ -2491,7 +2504,7 @@ function programEditor(stack){
   const save=(plan,guide=null,nutrition=null)=>{
     if(switching||stamp!==state.programAt)return;
     const next=slots.slice();
-    next[index]={name:splitTitle.value.trim()||splitName(index),program:plan,guide};
+    next[index]={id:slots[index].id,name:splitTitle.value.trim()||splitName(index),program:plan,guide};
     const changes=selectSplit(next,index);
     if(nutrition)changes.nutritionPlan={...structuredClone(nutrition),setOn:localDate(),at:changes.programAt};
     return saveForm(saveProgram,state,changes,nutrition?'Split and nutrition goals saved.':'Program saved.');
@@ -2515,6 +2528,21 @@ function programEditor(stack){
   splitTitle.addEventListener('input',updateProgram);
   updateProgram();
   button('Help me build a split',actions,()=>splitQuiz(save,(splitTitle.value.trim()||splitName(index))!==slots[index].name));
+  if(slots.length>1||Object.keys(slots[index].program).length||slots[index].name!==splitName(0)){
+    const remove=button('Delete split',actions,async()=>{
+      if(switching)return;
+      switching=true;
+      const owner=state;
+      try{
+        const edits=programValues()!==baseline?' Unsaved edits will also be lost.':'';
+        const last=slots.length===1?' You’ll start with a blank split.':'';
+        if(!await askConfirm('Delete “'+slots[index].name+'”?'+edits+last+' Your logged workouts will be kept.'))return;
+        if(owner!==state||stamp!==state.programAt){render();notify('Your splits changed. Please choose again.');return;}
+        remove.dataset.action=remove.textContent;
+        await saveForm(remove,owner,withoutSplit(slots,index),'Split deleted. Workout history kept.');
+      }finally{switching=false;}
+    },'danger');
+  }
 }
 
 // Linking a sheet: drive.file only grants access to files the person picks or this app creates.
