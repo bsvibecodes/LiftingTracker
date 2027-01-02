@@ -1,5 +1,16 @@
 'use strict';
 // USDA FoodData Central search. The key stays on the server in USDA_API_KEY.
+// USDA sends far more than the app reads, so pass on only what it uses.
+const FIELDS=['description','brandName','brandOwner','servingSize','servingSizeUnit','householdServingFullText'];
+const MACROS=[1008,2048,2047,1003,1004,1005];
+function slim(food){
+  const out=Object.fromEntries(FIELDS.filter(k=>food[k]!==undefined).map(k=>[k,food[k]]));
+  out.foodNutrients=(food.foodNutrients||[]).filter(n=>MACROS.includes(Number(n.nutrientId)))
+    .map(({nutrientId,value})=>({nutrientId,value}));
+  if(food.foodPortions?.length)out.foodPortions=food.foodPortions.map(({gramWeight,modifier,portionDescription})=>({gramWeight,modifier,portionDescription}));
+  return out;
+}
+
 module.exports=async(req,res)=>{
   if(req.method!=='GET')return res.status(405).end();
   const key=process.env.USDA_API_KEY;
@@ -14,6 +25,6 @@ module.exports=async(req,res)=>{
     if(!upstream.ok)return res.status(upstream.status===429?429:502).end();
     const data=await upstream.json();
     res.setHeader('Cache-Control','public, max-age=3600, s-maxage=86400');
-    return res.json({foods:data.foods||[]});
+    return res.json({foods:(data.foods||[]).map(slim)});
   }catch{return res.status(502).end();}
 };
