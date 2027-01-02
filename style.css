@@ -293,4 +293,6 @@ input[type=range]{width:100%;accent-color:var(--gold)}
 .sets>.tools>.drawer[open]{padding-bottom:10px}
 .sets>.tools>button{min-height:28px;padding:3px 10px;font-size:.76rem}
 }
-
+
+.scan-plan{grid-column:1/-1;display:grid;gap:8px;width:100%;color:var(--mut);font-size:.9rem}
+.scan-plan button{color:var(--gold);min-height:44px;white-space:normal}
