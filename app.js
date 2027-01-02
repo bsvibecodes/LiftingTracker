@@ -1076,30 +1076,39 @@ function reviewMeal(job,jpeg){
   dialog.oncancel=e=>{e.preventDefault();cancel();};
   dialog.showModal();
 }
-function nativeMealCamera(job){
+function openMealCamera(job){
+  return openTrackerCamera({
+    label:'Food camera',hint:'Fit the whole meal in the frame.',
+    current:()=>job===scan,cancel:()=>scanError(job,'Macros unchanged.'),
+    process:source=>mealJPEG(source,source.videoWidth||source.width,source.videoHeight||source.height),
+    accept:jpeg=>reviewMeal(job,jpeg),
+    fail:()=>scanError(job,'Unable to open the image. Try taking another photo.')
+  });
+}
+function phoneCapture(options){
   // Keep this input outside the view that cloud sync can redraw.
   const input=el('input',null,document.body);
   input.type='file';input.accept='image/*';input.hidden=true;input.setAttribute('capture','environment');
-  input.oncancel=()=>{input.remove();scanError(job,'Macros unchanged.');};
+  input.oncancel=()=>{input.remove();options.cancel();};
   input.onchange=async()=>{
     const file=input.files?.[0];input.remove();
-    if(job!==scan)return;
+    if(!options.current())return;
     let bitmap;
     try{
       bitmap=await createImageBitmap(file,{resizeQuality:'medium'});
-      if(job!==scan)return;
-      const jpeg=mealJPEG(bitmap,bitmap.width,bitmap.height);
+      if(!options.current())return;
+      const result=options.process(bitmap);
       bitmap.close?.();bitmap=null;
-      reviewMeal(job,jpeg);
-    }catch{scanError(job,'Unable to open the image. Try taking another photo.');}
+      options.accept(result);
+    }catch{options.fail();}
     finally{bitmap?.close?.();}
   };
   input.click();
 }
-async function openMealCamera(job){
-  if(!navigator.mediaDevices?.getUserMedia||!window.HTMLDialogElement){nativeMealCamera(job);return;}
+async function openTrackerCamera(options){
+  if(!navigator.mediaDevices?.getUserMedia||!window.HTMLDialogElement){phoneCapture(options);return;}
   const dialog=el('dialog',null,document.body,'confirm-dialog');
-  dialog.setAttribute('aria-label','Food camera');
+  dialog.setAttribute('aria-label',options.label);
   const video=el('video',null,dialog);
   video.autoplay=true;video.muted=true;video.playsInline=true;
   video.style.cssText='display:block;width:100%;max-height:55vh;border-radius:12px;object-fit:contain';
@@ -1111,26 +1120,26 @@ async function openMealCamera(job){
     closed=true;stop();window.removeEventListener('pagehide',close);
     if(dialog.open)dialog.close();dialog.remove();
   }
-  function cancel(){close();scanError(job,'Macros unchanged.');}
+  function cancel(){close();options.cancel();}
   dialog.oncancel=e=>{e.preventDefault();cancel();};
   window.addEventListener('pagehide',close);
   const capture=button('Capture',actions,()=>{
-    if(scan!==job){close();return;}
+    if(!options.current()){close();return;}
     try{
-      const jpeg=mealJPEG(video,video.videoWidth,video.videoHeight);
-      close();reviewMeal(job,jpeg);
+      const result=options.process(video);
+      close();options.accept(result);
     }catch{info.textContent='Camera is not ready. Try again.';}
   },'primary');
   capture.disabled=true;
   button('Cancel',actions,cancel);
-  button('Use phone camera',actions,()=>{close();nativeMealCamera(job);});
+  button('Use phone camera',actions,()=>{close();phoneCapture(options);});
   try{
     dialog.showModal();
     stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:960}},audio:false});
-    if(closed||job!==scan){close();return;}
+    if(closed||!options.current()){close();return;}
     video.srcObject=stream;await video.play();
     if(closed)return;
-    capture.disabled=false;info.textContent='Fit the whole meal in the frame.';
+    capture.disabled=false;info.textContent=options.hint;
   }catch{
     stop();capture.remove();video.remove();
     info.textContent='Camera preview unavailable. Use your phone camera instead.';

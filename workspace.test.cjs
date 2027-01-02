@@ -58,3 +58,27 @@ test('recipe and workout records persist in account export',`
   assert.equal(state.sessions['2026-12-28_Mon'].variants.layout.order[0],'plan:Curl');
   assert.equal(pref('kitchen',{}).seafood,true);
 `);
+
+test('barcode reader accepts a retail code and rejects an invalid check digit',`
+  const left=['0001101','0011001','0010011','0111101','0100011','0110001','0101111','0111011','0110111','0001011'];
+  const invert=s=>[...s].map(bit=>bit==='1'?'0':'1').join('');
+  function row(code,pattern){
+    const n=pattern.length;
+    const bits='000000000101'+[...code.slice(-2*n,-n)].map((d,i)=>pattern[i]==='L'?left[d]:invert([...left[d]].reverse().join(''))).join('')+'01010'+[...code.slice(-n)].map(d=>invert(left[d])).join('')+'101000000000';
+    return [...bits].map(bit=>bit.repeat(3)).join('');
+  }
+  assert.equal(retailRow(row('4006381333931','LGLLGG')),'4006381333931');
+  assert.equal(retailRow(row('4006381333930','LGLLGG')),'');
+  assert.equal(retailRow(row('96385074','LLLL')),'96385074');
+  assert.equal(retailRow(row('0036000291452','LLLLLL')),'0036000291452');
+  assert.equal(retailRow('0'.repeat(256)),'');
+`);
+test('native camera uses rear-facing image capture and removes cancelled input',`
+  let clicked=false,removed=false,cancelled=false;
+  const input={setAttribute(k,v){this[k]=v},click(){clicked=true},remove(){removed=true}};
+  document.body={append(){}};
+  document.createElement=()=>input;
+  phoneCapture({cancel:()=>cancelled=true});
+  assert.equal(input.capture,'environment');assert.equal(input.accept,'image/*');
+  assert.ok(clicked&&input.hidden);input.oncancel();assert.ok(removed&&cancelled);
+`);

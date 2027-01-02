@@ -221,16 +221,93 @@ function barcodeLookup(parent,choose){
     }catch{status.textContent='No complete match. Use search or manual entry.';}
   }
   button('Look up on Open Food Facts',d,search);
-  if('BarcodeDetector' in window){
-    const photo=field(d,'Scan barcode photo','file','');photo.accept='image/*';photo.capture='environment';
-    photo.onchange=async()=>{
-      if(!photo.files.length)return;
+  status.setAttribute('role','status');
+  const failed=()=>{status.textContent='Could not read the barcode. Center it, keep the bars upright and try again, or type the digits.';};
+  const options={
+    label:'Barcode camera',hint:'Center the entire barcode with the bars upright.',
+    current:()=>d.isConnected,cancel:()=>{status.textContent='';},fail:failed,
+    process:barcodeFrame,
+    async accept(frame){
+      status.textContent='Reading barcode…';
       try{
-        const bitmap=await createImageBitmap(photo.files[0]);
-        try{const [hit]=await new BarcodeDetector().detect(bitmap);code.value=hit.rawValue;await search();}finally{bitmap.close();}
-      }catch{status.textContent='Could not scan. Enter the digits instead.';}
-    };
-  }else el('small','Camera scanning unavailable in this browser. Enter the digits above.',d);
+        const digits=await readProductCode(frame);
+        if(!d.isConnected)return;
+        if(!digits)return failed();
+        code.value=digits;await search();
+      }catch{failed();}
+    }
+  };
+  const row=strip(d);
+  const phone=window.matchMedia?.('(pointer: coarse)').matches;
+  button('Scan barcode photo',row,()=>phone?phoneCapture(options):openTrackerCamera(options),'primary');
+  if(phone&&navigator.mediaDevices?.getUserMedia&&window.HTMLDialogElement)
+    button('Live preview',row,()=>openTrackerCamera(options));
+}
+function barcodeFrame(source){
+  const width=source.videoWidth||source.width,height=source.videoHeight||source.height;
+  if(!width||!height)throw Error('No frame');
+  const canvas=document.createElement('canvas'),scale=Math.min(1,2048/Math.max(width,height));
+  canvas.width=Math.round(width*scale);canvas.height=Math.round(height*scale);
+  canvas.getContext('2d').drawImage(source,0,0,canvas.width,canvas.height);
+  return canvas;
+}
+async function readProductCode(frame){
+  if('BarcodeDetector' in window){
+    try{
+      const hits=await new BarcodeDetector().detect(frame);
+      const hit=hits.find(x=>/^\d{8,14}$/.test(x.rawValue));
+      if(hit)return hit.rawValue;
+    }catch{/* Some browsers expose the API without retail barcode support. */}
+  }
+  const ctx=frame.getContext('2d'),votes=new Map();
+  for(const y of [.5,.46,.54,.42,.58,.38,.62,.34,.66,.3,.7]){
+    const pixels=ctx.getImageData(0,Math.floor(frame.height*y),frame.width,1).data;
+    const gray=Array.from({length:frame.width},(_,i)=>(pixels[i*4]+2*pixels[i*4+1]+pixels[i*4+2])/4);
+    const lo=Math.min(...gray),span=Math.max(...gray)-lo;
+    if(span<45)continue;
+    for(const f of [.5,.4,.6]){
+      const bits=gray.map(v=>v<lo+span*f?'1':'0').join('');
+      const code=retailRow(bits)||retailRow(bits.split('').reverse().join(''));
+      if(!code)continue;
+      if(votes.has(code))return code;
+      votes.set(code,true);break;
+    }
+  }
+  return '';
+}
+// Read straight, high-contrast EAN-8, EAN-13 and UPC-A rows from module widths.
+function retailRow(bits){
+  const runs=bits.match(/0+|1+/g)||[],odd=['3211','2221','2122','1411','1132','1231','1114','1312','1213','3112'];
+  const prefixes=['LLLLLL','LLGLGG','LLGGLG','LLGGGL','LGLLGG','LGGLLG','LGGGLL','LGLGLG','LGLGGL','LGGLGL'];
+  for(let i=1;i<runs.length-41;i++){
+    if(runs[i][0]!=='1'||runs[i-1].length<5)continue;
+    for(const n of [6,4]){
+      const count=11+n*8;
+      if(i+count>=runs.length||runs[i+count].length<5)continue;
+      const widths=runs.slice(i,i+count).map(r=>r.length);
+      const module=widths.reduce((a,b)=>a+b,0)/(11+n*14);
+      if(module<1.4||runs[i-1].length<module*3||runs[i+count].length<module*3)continue;
+      const units=widths.map(w=>Math.round(w/module)).join(''),mid=3+n*4;
+      if(!units.startsWith('111')||!units.endsWith('111')||units.slice(mid,mid+5)!=='11111')continue;
+      let digits='',parity='';
+      for(let k=0;k<2*n;k++){
+        const at=3+k*4+(k>=n?5:0),chunk=units.slice(at,at+4);
+        let v=odd.indexOf(chunk);
+        if(v<0&&k<n&&n===6){v=odd.indexOf(chunk.split('').reverse().join(''));parity+='G';}
+        else if(k<n)parity+='L';
+        if(v<0)break;
+        digits+=v;
+      }
+      if(digits.length!==2*n)continue;
+      if(n===6){
+        const lead=prefixes.indexOf(parity);
+        if(lead<0)continue;
+        digits=lead+digits;
+      }
+      if([...digits].reverse().reduce((sum,v,k)=>sum+Number(v)*(k%2?3:1),0)%10===0)return digits;
+    }
+  }
+  return '';
 }
 
 function groupRows(rows,key){
