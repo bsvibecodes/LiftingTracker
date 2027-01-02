@@ -465,7 +465,8 @@ function train() {
   const dateLine=el('div',null,$('view'),'heading-row');
   const df=field(dateLine,'Session date','date',date);
   df.onchange=()=>{if(df.value){date=df.value;datePicked=true;render();}};
-  el('p',P[day][0]+' day',dateLine,'muted');
+  const missed=state.sessions[sessionId(date,day)]?.variants.layout?.makeup;
+  el('p',P[day][0]+' day'+(missed?' · making up '+displayDate(missed):''),dateLine,'muted');
   const layout=el('div',null,$('view'),'workspace section-gap');
   const stack=el('div',null,layout,'stack');
   const support=el('aside',null,layout,'stack support');

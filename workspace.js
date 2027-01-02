@@ -715,6 +715,22 @@ function workoutSummary(iso,code){
   const complete=!!layout.end||total>0&&done===total;
   return {date:iso,day:code,done,total,complete,started:layout.start||0,active:!!layout.start&&!complete,count:plan.length};
 }
+// A missed day counts once its workout is logged later as a make-up.
+function weekSummary(code){
+  const iso=weekDate(code),own=workoutSummary(iso,code);
+  if(own.done||own.started)return own;
+  const made=Object.values(state.sessions)
+    .filter(s=>s.day===code&&s.variants.layout?.makeup===iso&&state.sessions[sessionId(s.date,code)]===s)
+    .map(s=>workoutSummary(s.date,code)).find(w=>w.done||w.started);
+  return made?{...made,madeUp:true}:own;
+}
+function makeUp(code){
+  const missed=weekDate(code);
+  date=localDate();day=code;datePicked=false;
+  const s=session();
+  s.variants.layout={...s.variants.layout,makeup:missed,at:Date.now()};
+  persist();goTo('Train');
+}
 function activeWorkout(){
   const today=localDate();
   return days.filter(code=>state.sessions[sessionId(today,code)]).map(code=>workoutSummary(today,code))
@@ -779,7 +795,7 @@ function todayPage(){
   },'primary');
   button('View diary',actions,()=>{bodyDate='';goTo('Body');});
   const weekly=card(grid,'This week','today-week');
-  const week=WEEK.map(d=>P[d]?workoutSummary(weekDate(d),d):null);
+  const week=WEEK.map(d=>P[d]?weekSummary(d):null);
   const finished=week.filter(w=>w?.complete).length;
   el('p',days.length?finished+' of '+days.length+' workouts complete · '+Math.round(100*finished/days.length)+'%':'No training days scheduled',weekly,'muted');
   const calendarRow=el('div',null,weekly,'today-calendar');
@@ -788,11 +804,16 @@ function todayPage(){
     const b=button('',calendarRow,()=>{if(w)openWorkout(w);},w?.complete?'week-done':'');
     b.disabled=!w;
     if(d===code)b.setAttribute('aria-current','date');
-    b.title=dayNames[d]+' · '+(w?P[d][0]+' · ':'')+status;
+    b.title=dayNames[d]+' · '+(w?P[d][0]+' · ':'')+status+(w?.madeUp?' (made up '+displayDate(w.date)+')':'');
     b.setAttribute('aria-label',b.title);
     el('small',d.slice(0,2),b);el('strong',String(+iso.slice(-2)),b);
     el('span',!w?'–':w.complete?'✓':w.active||w.done?'◐':iso<today?'·':'○',b);
   });
+  const missed=WEEK.filter((d,i)=>{const w=week[i];return w&&!w.complete&&!w.done&&!w.started&&weekDate(d)<today;});
+  if(missed.length){
+    const row=strip(weekly);
+    for(const d of missed)button('Make up '+d+' · '+P[d][0],row,()=>makeUp(d));
+  }
   const weight=card(grid,'Bodyweight','today-weight');
   const points=Object.entries(history()).filter(([d,v])=>d<=today&&v.weight>0).sort(([a],[b])=>a.localeCompare(b)).map(([date,v])=>({date,value:+v.weight}));
   const last=points.at(-1);

@@ -97,5 +97,16 @@ test('cancelled photo notice expires after three seconds without clearing a newe
   timer.fn();assert.equal(notice.textContent,'');assert.equal(scan,next);
   notify('Other notice');assert.equal(timer.ms,5000);
 `);
+test('a missed day made up later counts for that week',`
+  state=emptyState();state.program=structuredClone(DEFAULT_PROGRAM);applyProgram();
+  const missed=weekDate('Mon');
+  goTo=()=>{};makeUp('Mon');
+  assert.equal(weekSummary('Mon').madeUp,undefined);
+  const s=session(),ex=sessionPlan(s)[0];
+  s.sets[workoutKey(ex,s,0)]={id:'m',n:ex.n,done:true,w:100,r:5};
+  const w=weekSummary('Mon');
+  if(localDate()!==missed){assert.equal(w.madeUp,true);assert.equal(w.date,localDate());}
+  assert.equal(w.done,1);
+`);
 
 (async()=>{for(const run of queue)await run();})().catch(e=>{console.error(e);process.exit(1);});
