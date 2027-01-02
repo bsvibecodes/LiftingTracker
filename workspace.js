@@ -238,10 +238,7 @@ function barcodeLookup(parent,choose){
     }
   };
   const row=strip(d);
-  const phone=window.matchMedia?.('(pointer: coarse)').matches;
-  button('Scan barcode photo',row,()=>phone?phoneCapture(options):openTrackerCamera(options),'primary');
-  if(phone&&navigator.mediaDevices?.getUserMedia&&window.HTMLDialogElement)
-    button('Live preview',row,()=>openTrackerCamera(options));
+  button('Scan barcode',row,()=>openTrackerCamera(options),'primary');
 }
 function barcodeFrame(source){
   const width=source.videoWidth||source.width,height=source.videoHeight||source.height;
