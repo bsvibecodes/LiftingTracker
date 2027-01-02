@@ -197,6 +197,15 @@ function drawRecipes(box){
       const d=el('div',null,macros);el('dt',label,d);el('dd',r[k]+unit,d);
     }
     if(g){const n=portions(r,g);el('p',n+(n>1?' servings':' serving')+' for one meal: '+r.calories*n+' kcal, '+r.protein*n+' g protein',body,'recipe-meta');}
+    const log=el('div',null,body,'recipe-log'),size=el('select',null,log);
+    size.setAttribute('aria-label','Servings eaten');
+    for(const n of [.5,1,1.5,2,2.5,3,4]){const o=el('option',n+(n>1?' servings':' serving'),size);o.value=n;}
+    size.value=portions(r,g);
+    const added=el('p','',body,'recipe-meta');added.setAttribute('role','status');
+    button('Add to today',log,()=>{
+      const total=logRecipe(r,Number(size.value));
+      added.textContent='Added. Today: '+Math.round(total.calories)+' kcal, '+Math.round(total.protein)+' g protein.';
+    },'primary');
     const more=el('details',null,body);el('summary','View recipe',more);
     const items=el('ul',null,more);
     for(const i of r.ingredients||[])el('li',i.text+(i.note?' ('+i.note+')':''),items);
@@ -213,6 +222,19 @@ function drawRecipes(box){
   if(!u.rated&&u.offset+RECIPE_PAGE<u.total)button('Show more',box,()=>{u.offset+=RECIPE_PAGE;loadRecipes(box,true);},'section-gap');
   const credit=el('a','Recipes from USDA MyPlate Kitchen (myplate.food) and TheMealDB. Macros are estimates.',box,'recipe-credit');credit.href='https://myplate.food/recipes';credit.target='_blank';credit.rel='noopener';
 }
+// Words added to outside searches, chosen from the calorie plan.
+function siteWords(typed){
+  const u=recipeUI,planned=u.fit&&mealGoal();
+  const calories=planned?{cut:'low calorie',bulk:'high calorie'}[state.nutritionPlan.mode]:'';
+  return [planned||u.f.sort==='protein'?'high protein':'',calories,typed].filter(Boolean).join(' ');
+}
+// Adds to the same daily totals the Body tab uses.
+function logRecipe(r,servings){
+  const day=localDate(),next={...state.body[day]};
+  for(const k of ['calories','protein','carbs','fat'])next[k]=Math.round((Number(next[k]||0)+r[k]*servings)*10)/10;
+  renewOnSave();next.at=Date.now();state.body[day]=next;persist();
+  return next;
+}
 function recipesPage(){
   const u=recipeUI,g=mealGoal();
   hero('EAT FOR YOUR PLAN','Recipes','Recipes matched to your macros.');
@@ -224,7 +246,7 @@ function recipesPage(){
   search.onsubmit=e=>{e.preventDefault();u.f.q=q.value.trim();u.rated=false;reload();};
   const sites=el('div',null,panel,'recipe-chips');
   for(const [name,url] of [['Allrecipes','https://www.allrecipes.com/search?q='],['Cookwell','https://app.cookwell.com/search?q=']])
-    button('Search '+name,sites,()=>window.open(url+encodeURIComponent([u.f.sort==='protein'||(u.fit&&g)?'high protein':'',q.value.trim()].filter(Boolean).join(' ')),'_blank','noopener'));
+    button('Search '+name,sites,()=>window.open(url+encodeURIComponent(siteWords(q.value.trim())),'_blank','noopener'));
   const chips=el('div',null,panel,'recipe-chips');
   const chip=(label,on,toggle)=>{const b=button(label,chips,()=>{toggle(!on);redraw();},on?'on':'');b.setAttribute('aria-pressed',on);return b;};
   chip('Fits my macros',u.fit&&!!g,v=>u.fit=v).disabled=!g;
