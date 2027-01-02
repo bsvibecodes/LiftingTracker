@@ -145,7 +145,7 @@ function persistRaw(schedule = false) {
   return operation;
 }
 function session() {
-  const key = date+'_'+day;
+  const key = date+'_'+day+(state.activeSplit?'_split'+state.activeSplit:'');
   return state.sessions[key] ||= {date,day,variants:{},sets:{}};
 }
 function estimate(w,r) {
@@ -396,7 +396,7 @@ function train() {
     ex.s.forEach((target,i)=>{
       const key=name+'|'+i;keys.push(key);
       const last=Object.values(state.sessions).filter(p=>p.day===day && p.date<date && p.sets[key]?.done).sort((a,b)=>b.date.localeCompare(a.date))[0]?.sets[key];
-      const x=s.sets[key] ||= {id:uid(),n:name,w:last?.w ?? state.planWeights?.[day]?.[index]?.[i] ?? '',r:'',done:false,top:false,paused:name===pb,synced:false};
+      const x=s.sets[key] ||= {id:uid(),n:name,w:last?.w ?? (state.activeSplit?undefined:state.planWeights?.[day]?.[index]?.[i]) ?? '',r:'',done:false,top:false,paused:name===pb,synced:false};
       const row=el('div',null,rows,'set-row');
       el('span','Set '+(i+1),row,'set-label');
       const w=field(row,'Pounds','number',x.w);w.min='0';w.step='0.5';w.inputMode='decimal';
@@ -614,7 +614,7 @@ function foodRows(data,source){
       protein:n.proteins_100g,carbs:n.carbohydrates_100g,fat:n.fat_100g
     };
     if(!values||!Object.values(values).every(v=>Number.isFinite(v)&&v>=0))continue;
-    const title=item.description||item.product_name_en||item.product_name;
+    const title=item.description||item.product_name_en||item.product_name||item.generic_name_en||item.generic_name;
     if(source!=='USDA' && (values.calories>910||values.protein+values.fat+values.carbs>105))continue;
     if(!title)continue;
     const brand=item.brandName||item.brandOwner||(Array.isArray(item.brands)?
@@ -624,24 +624,43 @@ function foodRows(data,source){
   }
   return rows;
 }
+function foodStem(w){
+  return w.length>3&&!/(ss|us|is)$/.test(w)?w.replace(/ies$/,'y').replace(/s$/,''):w;
+}
+function similarFoods(pool,words,raw){
+  const terms=[...new Set(words.filter(w=>w.length>1&&!['the','with','of','and','raw','cooked','fresh','organic'].includes(w)).map(foodStem))];
+  if(!terms.length)return [];
+  const groups=new Map();
+  for(const row of pool){
+    if(raw&&!row.words.includes('raw')||words.includes('cooked')&&!row.words.includes('cooked'))continue;
+    const tokens=row.words.map(foodStem);
+    const hits=terms.filter(w=>tokens.includes(w));
+    if(!hits.length)continue;
+    const key=hits.join(' ');
+    if(!groups.has(key))groups.set(key,{hits,rows:[]});
+    groups.get(key).rows.push(row);
+  }
+  return [...groups.values()].sort((a,b)=>b.hits.length-a.hits.length||b.rows.length-a.rows.length)
+    .flatMap(({hits,rows})=>rankFoods(rows,hits,raw)).slice(0,6);
+}
 function productKey(row){
   if(row.catalog&&!/nabisco|kellogg|general mills|kraft|campbell/i.test(row.name))return row.name.toLowerCase();
   const tokens=foodWords(row.title||row.name);
   const brand=foodWords(row.brand||'');
   // Ignore package sizes, word order, and parent-company labels.
   const containsBrand=brand.some(w=>tokens.includes(w));
-  const manufacturer=brand.filter(w=>!['nabisco','mondelez','international','inc','llc','company','foods','and'].includes(w));
-  const list=[...tokens,...(containsBrand||tokens.includes('ritz')?[]:manufacturer)];
-  const parts=list.map(w=>w==='crackers'?'cracker':w).filter(w=>
-    !/^(?:the|and|nabisco|mondelez|party|family|size|salte|kjeks|original|classic|box|boxes|pack|packs|package|oz|g|ct|\d+(?:x\d+)?(?:oz|g|ct)?)$/.test(w));
+  const manufacturer=brand.some(w=>['inc','llc','limited','corporation','ltd'].includes(w))?[]:brand.filter(w=>!['nabisco','mondelez','international','inc','llc','company','foods','and'].includes(w));
+  const list=[...tokens,...(containsBrand?[]:manufacturer)];
+  const parts=list.map(w=>foodStem(w)).filter(w=>
+    !/^(?:the|and|nabisco|mondelez|party|family|size|salte|kjek|kjeks|original|classic|box|boxes|pack|packs|package|oz|g|ct|\d+(?:x\d+)?(?:oz|g|ct)?)$/.test(w));
   return [...new Set(parts)].sort().join(' ')||row.name.toLowerCase();
 }
 function rankFoods(rows,words,raw){
   const unique=new Map(),frequency=new Map(),candidates=[];
-  const exact=words.map(w=>w==='crackers'?'cracker':w).sort().join(' ');
+  const exact=words.map(w=>foodStem(w)).sort().join(' ');
   for(const row of rows){
     if(raw&&!row.words.includes('raw'))continue;
-    const hits=words.map(w=>row.words.some(x=>x===w)?3:row.words.some(x=>x.startsWith(w)||(w.endsWith('s')&&x===w.slice(0,-1)))?2:0);
+    const hits=words.map(w=>row.words.some(x=>foodStem(x)===foodStem(w))?3:row.words.some(x=>x.startsWith(w)||(w.endsWith('s')&&x===w.slice(0,-1)))?2:0);
     if(!hits.every(Boolean))continue;
     const key=productKey(row);
     const score=(key===exact?12:0)+hits.reduce((a,b)=>a+b,0)+(hits.every(Boolean)?20:0)
@@ -732,7 +751,7 @@ function foodSearch(parent,save){
   }
   function search(immediate=false){
     cancel();selected=false;items=[];results.replaceChildren();status.textContent='';
-    const words=foodWords(query.value).filter(w=>w!=='and'),term=words.join(' ');
+    const words=foodWords(query.value).filter(w=>!['and','the','of'].includes(w)),term=words.join(' ');
     if(term.length<2)return;
     const id=version,onlyRaw=raw.checked;
     const key=Number(onlyRaw)+'_'+term;
@@ -740,17 +759,12 @@ function foodSearch(parent,save){
     const found=cached?[...cached]:[];
     let local=[],finished=false,failed=false;
     let alternatives=[];
-    function closestFoods(){
-      for(let n=Math.min(3,words.length-1);n>=2;n--){
-        const tail=words.slice(-n);
-        const options=rankFoods(pantry,tail,onlyRaw);
-        if(options.length)return options.slice(0,6);
-      }
-      return [];
-    }
     function refresh(){
       if(id!==version||!query.isConnected)return;
       const ranked=rankFoods([...local,...found],words,onlyRaw);
+      if(!ranked.length&&finished){
+        alternatives=similarFoods(packagedFoods.concat(pantry,...foodCache.values(),found),words,onlyRaw);
+      }
       if(!ranked.length&&finished&&alternatives.length){
         show(alternatives.map(row=>({...row,name:'Similar · '+row.name})));
         status.textContent='No exact match. Showing similar foods.';return;
@@ -763,7 +777,7 @@ function foodSearch(parent,save){
     function matchLocal(){
       if(id!==version||!query.isConnected)return;
       local=rankFoods(packagedFoods.concat(pantry,...foodCache.values()),words,onlyRaw).slice(0,50);
-      if(!local.length)alternatives=closestFoods();
+
       refresh();
     }
     if(pantry.length)matchLocal();else loadPantry().then(matchLocal);
@@ -774,7 +788,7 @@ function foodSearch(parent,save){
       const deadline=setTimeout(()=>ctrl.abort(),9000);
       const sources=[];
       if(!onlyRaw)sources.push(['Open Food Facts','https://search.openfoodfacts.org/search?'+new URLSearchParams({
-        q:term,page_size:'75',fields:'product_name,brands,nutriments,serving_size,serving_quantity,serving_quantity_unit'
+        q:term,page_size:'75',fields:'product_name,product_name_en,generic_name,generic_name_en,brands,nutriments,serving_size,serving_quantity,serving_quantity_unit'
       })]);
       if(!local.length||immediate||onlyRaw){
         const params=new URLSearchParams({api_key:'DEMO_KEY',pageSize:'75',query:onlyRaw?term+' raw':term});
@@ -839,7 +853,7 @@ function restoreScan(){
     if(!saved)return;
     if(Date.now()-saved.at>15*60*1000){clearScan();return;}
     scan=saved;bodyDate=scan.when;page='Body';
-    if(!scan.result)scan.message=scan.jpeg?'Scan interrupted. Retry the estimate.':'Camera interrupted. Your weight is saved. Take the photo again.';
+    if(!scan.result)scan.message=scan.jpeg?'Scan interrupted. Retry the estimate.':'Camera interrupted. Macros unchanged.';
     if(scan.result&&scan.usage?.day===localDate()&&scan.usage.count>photosUsed()){
       state.aiUse=scan.usage;persist();
     }
@@ -926,7 +940,7 @@ function reviewMeal(job,jpeg){
     if(!readWeight())return;
     close();delete job.jpeg;rememberScan();openMealCamera(job);
   });
-  function cancel(){close();delete job.jpeg;scanError(job,'Photo discarded.');}
+  function cancel(){close();delete job.jpeg;scanError(job,'Macros unchanged.');}
   button('Cancel',actions,cancel);
   dialog.oncancel=e=>{e.preventDefault();cancel();};
   dialog.showModal();
@@ -935,7 +949,7 @@ function nativeMealCamera(job){
   // Keep this input outside the view that cloud sync can redraw.
   const input=el('input',null,document.body);
   input.type='file';input.accept='image/*';input.hidden=true;input.setAttribute('capture','environment');
-  input.oncancel=()=>{input.remove();scanError(job,'Camera closed. You can try again.');};
+  input.oncancel=()=>{input.remove();scanError(job,'Macros unchanged.');};
   input.onchange=async()=>{
     const file=input.files?.[0];input.remove();
     if(job!==scan)return;
@@ -966,7 +980,7 @@ async function openMealCamera(job){
     closed=true;stop();window.removeEventListener('pagehide',close);
     if(dialog.open)dialog.close();dialog.remove();
   }
-  function cancel(){close();scanError(job,'Camera closed. Your weight is saved.');}
+  function cancel(){close();scanError(job,'Macros unchanged.');}
   dialog.oncancel=e=>{e.preventDefault();cancel();};
   window.addEventListener('pagehide',close);
   const capture=button('Capture',actions,()=>{
@@ -1348,6 +1362,64 @@ function checkIn(p,week){
   let text=summary+(behind?' You are behind plan.':' You are ahead of plan.');
   return {text,update:{weight:week.weight,weeks:{...p.weeks,[p.mode]:weeks}},label:'Update plan: '+weeks+(weeks===1?' week':' weeks')+' to go'};
 }
+function estimateActivity(description){
+  const numbers=['zero','one','two','three','four','five','six','seven'];
+  const t=description.toLowerCase().replace(/\b(zero|one|two|three|four|five|six|seven)\b/g,w=>numbers.indexOf(w))
+    .replace(/weekdays/g,'5 days').replace(/daily|every day/g,'7 days').replace(/twice/g,'2 times').replace(/once/g,'1 time');
+  const frequency=x=>Number(x.match(/\b([1-7])\s*(?:days?|times?|x|sessions?)\b/)?.[1]);
+  const parts=t.replace(/(\d),(\d{3})/g,'$1$2').split(/[,;\n+]|\b(?:and|then)\b|\.\s/);
+  const counts=parts.map(frequency).filter(Boolean);
+  const common=counts.length===1?counts[0]:0;
+  let hours=0,days=0,unknown=false;
+  for(const part of parts){
+    if(!/\b(lift|gym|strength|weight training|workouts?|train|wrestl|practice|sport|cardio|run|jog|walk|swim|bike|biking|cycl|football|soccer|basketball|dance|yoga|exercise|hiking)/.test(part))continue;
+    if(/\b(no|never|don't|dont|without|little)\b/.test(part))continue;
+    const n=frequency(part)||common||0;
+    days=Math.max(days,n);
+    const duration=part.match(/(\d+(?:\.\d+)?)\s*-?\s*(hours?|hrs?|h|minutes?|mins?|m)\b/);
+    if(duration&&(n||/per week|weekly/.test(part)))hours+=+duration[1]*(duration[2][0]==='m'?1/60:1)*(n||1);
+    else unknown=true;
+  }
+  const steps=t.replace(/(\d),(\d{3})/g,'$1$2').match(/(\d+(?:\.\d+)?)\s*(k?)\s*steps/);
+  const walking=steps?+steps[1]*(steps[2]?1000:1):0;
+  const labor=/physical job|manual labor|construction|warehouse/.test(t);
+  const key=labor&&hours>=6?'athlete':hours>=8||days>=6||walking>=15000?'high':
+    hours>=3||days>=3||walking>=9000||labor?'moderate':hours||days||walking>=5000||/on my feet/.test(t)?'light':
+    !unknown&&(/sedentary|desk|mostly sit|no exercise|inactive/.test(t)||steps)?'sedentary':'';
+  const details=[hours?+hours.toFixed(1)+' training hours/week':days?days+' active days/week':'',walking?walking+' steps/day':'',labor?'physical job':'',unknown?'Some durations or frequencies were unclear':''].filter(Boolean);
+  return {key,summary:details.join(' · ')};
+}
+function activityEditor(parent,d,draw){
+  const panel=el('div',null,parent,'activity-editor section-gap');
+  const input=el('textarea',null,el('label','Weekly activity',panel));
+  input.rows=4;input.maxLength=800;input.value=d.activityText||'';
+  input.placeholder='Describe a typical week. Include how often and how long you train, daily steps, and time sitting or on your feet.';
+  const apply=key=>{
+    if(key!==d.activity)delete d.maintenance;
+    d.activity=key;draw();
+  };
+  const estimate=button('Estimate activity',panel,()=>apply(estimateActivity(input.value).key));
+  estimate.disabled=!input.value.trim();
+  const note=el('p','',panel,'muted');
+  const a=Planner.ACTIVITY[d.activity];
+  const info=estimateActivity(input.value);
+  note.textContent=a?a.label.split(' (')[0]+' · ×'+a.factor+(info.summary?' · '+info.summary:''):
+    input.value?'Add training days and durations or choose a multiplier below.':'Rule-based estimate on this device.';
+  const manual=el('details',null,panel);
+  el('summary','Adjust multiplier',manual);
+  for(const [key,item] of Object.entries(Planner.ACTIVITY)){
+    button(item.label+' · ×'+item.factor,manual,()=>apply(key),'quiz-answer').setAttribute('aria-pressed',String(key===d.activity));
+  }
+  input.oninput=()=>{
+    d.activityText=input.value;estimate.disabled=!input.value.trim();
+    if(d.activity){
+      const {selectionStart,selectionEnd}=input;
+      apply('');
+      const fresh=parent.querySelector('.activity-editor textarea');
+      fresh.focus();fresh.setSelectionRange(selectionStart,selectionEnd);
+    }
+  };
+}
 function newDraft(){
   const p=state.nutritionPlan;
   if(p?.v===2)return structuredClone(p);
@@ -1422,7 +1494,7 @@ function goalKey(d){
     const min=limit?.min||1;
     return [target,Math.min(Math.max(104,min),Math.max(min,Math.round(d.weeks[mode])||min))];
   });
-  return JSON.stringify([d.mode,+d.weight,+d.height,+d.age,d.sex,d.activity,d.maintenance?.value,choices,r.calories,m?.protein,m?.carbs,m?.fat]);
+  return JSON.stringify([d.mode,+d.weight,+d.height,+d.age,d.sex,d.activity,d.activityText||'',d.maintenance?.value,choices,r.calories,m?.protein,m?.carbs,m?.fat]);
 }
 function planCard(stack){
   const c=card(stack,'Calorie and macro plan');
@@ -1455,7 +1527,7 @@ function planCard(stack){
       s.value=d[key];bind(s,key);
     };
     choose('Sex','sex',[['male','Male'],['female','Female']]);
-    choose('Activity level','activity',Object.entries(Planner.ACTIVITY).map(([k,a])=>[k,a.label]));
+    activityEditor(box,d,draw);
     button('Refresh from my sheet',box,()=>loadSheetHistory(draw),'section-gap');
     const review=averaged&&checkIn(state.nutritionPlan,week);
     if(review){
@@ -2255,15 +2327,14 @@ function splitDay(parent,dayCode,name,prefix){
   toggle.setAttribute('aria-expanded','false');
   return {toggle,panel};
 }
-function splitQuiz(save){
+function splitQuiz(save,renamed){
   const questions=[
     ['How many days can you lift each week?',['2 days','3 days','4 days','5 days']],
     ['What equipment do you have?',['Full gym','Dumbbells']],
     ['What is your main goal?',['Build strength','Build muscle','Bulk up','Lose fat']],
     ['How long can you train?',['About 30 minutes','About 45 minutes','An hour or more']],
-    ['How often do you play sports or do cardio?',['Rarely','1–3 days a week','4 or more days a week']],
+    ['Describe your typical week'],
     ['What are your current measurements?'],
-    ['How active are you overall?'],
     ['What weight are you aiming for?']
   ];
   const dialog=el('dialog',null,document.body,'confirm-dialog split-quiz');
@@ -2313,9 +2384,10 @@ function splitQuiz(save){
         el('p',planText(ex),panel,'quiz-exercises');
       }
       const summary=el('div',null,dialog,'quiz-nutrition');
+      el('p','Activity ×'+Planner.ACTIVITY[draft.activity].factor,summary,'muted');
       if(mode){
         const r=planResult(draft);
-        if(r.error){draw(7);return;}
+        if(r.error){draw(6);return;}
         const m=r.macros;
         el('strong',r.calories+' kcal/day',summary);
         el('p',m.protein+' g protein · '+m.carbs+' g carbs · '+m.fat+' g fat',summary);
@@ -2334,7 +2406,7 @@ function splitQuiz(save){
       },'primary section-gap');
       const splitKey=p=>JSON.stringify(WEEK.map(d=>p?.[d]?[p[d][0],planText(p[d][1])]:null));
       const sameNutrition=mode?goalKey(draft)===goalKey(state.nutritionPlan):state.splitGuide?.macros===result.macros;
-      savedButton(saveSplit,sameNutrition&&splitKey(state.program)===splitKey(result.plan));
+      savedButton(saveSplit,!renamed&&sameNutrition&&splitKey(state.program)===splitKey(result.plan));
     }else if(i===5){
       const grid=el('div',null,dialog,'field-grid section-gap');
       const weight=number(grid,averaged?'7-day average (lb)':'Current weight (lb)',draft,'weight');
@@ -2346,19 +2418,13 @@ function splitQuiz(save){
       sex.value=draft.sex;sex.required=true;
       sex.onchange=()=>{draft.sex=sex.value;delete draft.maintenance;};
       next(()=>[weight,height,age,sex].every(f=>f.checkValidity())?'':'Complete all four fields with valid values.');
+    }else if(i===4){
+      activityEditor(dialog,draft,()=>draw(i));
+      const proceed=next(()=>{
+        answers[4]=['high','athlete'].includes(draft.activity)?2:draft.activity==='moderate'?1:0;
+      });
+      proceed.disabled=!Planner.ACTIVITY[draft.activity];
     }else if(i===6){
-      const choices=[];
-      for(const [key,activity] of Object.entries(Planner.ACTIVITY)){
-        const option=button(activity.label,dialog,()=>{
-          if(key!==draft.activity)delete draft.maintenance;
-          draft.activity=key;
-          for(const [k,b] of choices)b.setAttribute('aria-pressed',String(k===key));
-          proceed.disabled=false;
-        },'quiz-answer');
-        choices.push([key,option]);option.setAttribute('aria-pressed',String(draft.activity===key));
-      }
-      const proceed=next();proceed.disabled=!Planner.ACTIVITY[draft.activity];
-    }else if(i===7){
       el('p',(mode==='bulk'?'Bulk up':'Lose fat')+' · Starting at '+draft.weight+' lb',dialog,'muted');
       const grid=el('div',null,dialog,'field-grid section-gap');
       const target=number(grid,'Goal weight (lb)',draft.goal,mode);
@@ -2395,8 +2461,44 @@ function splitQuiz(save){
   }
   draw(0);dialog.showModal();
 }
+function splitName(i){return i?'My Split '+i:'My Split';}
+function savedSplits(){
+  const slots=Array.isArray(state.programSlots)?state.programSlots.slice(0,4):[];
+  const index=slots[state.activeSplit]?state.activeSplit:0;
+  slots[index]={name:slots[index]?.name||splitName(index),program:state.program||structuredClone(P),guide:state.splitGuide||null};
+  return {slots,index};
+}
+function selectSplit(slots,index){
+  const chosen=slots[index];
+  return {programSlots:slots,activeSplit:index,program:chosen.program,splitGuide:chosen.guide||null,programAt:Date.now()};
+}
 function programEditor(stack){
   const c=card(stack,'Workout program');
+  const {slots,index}=savedSplits(),stamp=state.programAt;
+  const tabs=el('div',null,c,'chips split-tabs');
+  let switching=false;
+  async function switchTo(i,btn){
+    if(switching||i===index||i>slots.length||i>=4)return;
+    switching=true;
+    try{
+      if(programValues()!==baseline&&!await askConfirm('Switch splits and discard unsaved edits to this split?'))return;
+      if(stamp!==state.programAt){render();notify('Your splits have changed. Please choose again.');return;}
+      const next=slots.slice();
+      if(i===next.length)next.push({name:splitName(i),program:{},guide:null});
+      btn.dataset.action=btn.textContent;
+      await saveForm(btn,state,selectSplit(next,i),next[i].name+' selected.');
+    }finally{switching=false;}
+  }
+  slots.forEach((slot,i)=>{
+    const btn=button(slot.name,tabs,()=>switchTo(i,btn),i===index?'selected':'');
+    btn.setAttribute('aria-pressed',String(i===index));
+  });
+  if(slots.length<4){
+    const add=button('+',tabs,()=>switchTo(slots.length,add),'add-split');
+    add.setAttribute('aria-label','Add another split');
+  }
+  const splitTitle=field(c,'Split name','text',slots[index].name);
+  splitTitle.maxLength=40;splitTitle.placeholder=splitName(index);
   if(state.splitGuide){
     const guide=el('details',null,c,'section-gap');
     el('summary','Suggested macro balance',guide);
@@ -2413,7 +2515,10 @@ function programEditor(stack){
     return {d,name,list};
   });
   const save=(plan,guide=null,nutrition=null)=>{
-    const changes={splitGuide:guide,program:plan,programAt:Date.now()};
+    if(switching||stamp!==state.programAt)return;
+    const next=slots.slice();
+    next[index]={name:splitTitle.value.trim()||splitName(index),program:plan,guide};
+    const changes=selectSplit(next,index);
     if(nutrition)changes.nutritionPlan={...structuredClone(nutrition),setOn:localDate(),at:changes.programAt};
     return saveForm(saveProgram,state,changes,nutrition?'Split and nutrition goals saved.':'Program saved.');
   };
@@ -2422,19 +2527,20 @@ function programEditor(stack){
     try{
       const plan={};
       for(const {d,name,list} of inputs){const ex=parseDay(list.value,d);if(ex.length)plan[d]=[name.value.trim()||'Workout',ex];}
-      if(!Object.keys(plan).length)throw new Error('Add at least one exercise first.');
-      save(plan);
+      if(!Object.keys(plan).length&&Object.keys(P).length)throw new Error('Add at least one exercise first.');
+      save(plan,state.splitGuide);
     }catch(e){notify(e.message);}
   },'primary');
-  const programValues=()=>JSON.stringify(inputs.map(({name,list})=>[name.value.trim(),list.value.trim()]));
+  const programValues=()=>JSON.stringify([splitTitle.value.trim()||splitName(index),...inputs.map(({name,list})=>[name.value.trim(),list.value.trim()])]);
   const baseline=programValues();
   function updateProgram(){
     const changed=programValues()!==baseline;
-    savedButton(saveProgram,!changed&&!!state.program,changed&&inputs.some(({list})=>list.value.trim()));
+    savedButton(saveProgram,!changed&&!!state.program,changed&&(inputs.some(({list})=>list.value.trim())||!Object.keys(P).length));
   }
   for(const {name,list} of inputs)for(const input of [name,list])input.addEventListener('input',updateProgram);
+  splitTitle.addEventListener('input',updateProgram);
   updateProgram();
-  button('Help me build a split',actions,()=>splitQuiz(save));
+  button('Help me build a split',actions,()=>splitQuiz(save,(splitTitle.value.trim()||splitName(index))!==slots[index].name));
 }
 
 // Linking a sheet: drive.file only grants access to files the person picks or this app creates.
@@ -2686,7 +2792,7 @@ window.workspace={
     clearScan();location.reload();
     return true;
   },
-  export:()=>({photos:state.photos.filter(p=>p.driveId).map(({id,driveId,pose,date,name})=>({id,driveId,pose,date,name})),sessions:state.sessions,body:state.body,sheetLifts:state.sheetLifts||null,aiUse:state.aiUse||null,nutritionPlan:state.nutritionPlan||null,program:state.program||null,splitGuide:state.splitGuide||null,programAt:state.programAt||0}),
+  export:()=>({photos:state.photos.filter(p=>p.driveId).map(({id,driveId,pose,date,name})=>({id,driveId,pose,date,name})),sessions:state.sessions,body:state.body,sheetLifts:state.sheetLifts||null,aiUse:state.aiUse||null,nutritionPlan:state.nutritionPlan||null,program:state.program||null,programSlots:state.programSlots||null,activeSplit:state.activeSplit||0,splitGuide:state.splitGuide||null,programAt:state.programAt||0}),
   merge(remote){
     let changed=false;
     const take=(to,key,v)=>{if(v && (!to[key] || (v.at||0)>(to[key].at||0))){to[key]=v;changed=true;}};
@@ -2700,7 +2806,7 @@ window.workspace={
     const use=remote.aiUse;
     if(use?.day===localDate()&&use.count>photosUsed()){state.aiUse=use;changed=true;}
     if((remote.nutritionPlan?.at||0)>(state.nutritionPlan?.at||0)){state.nutritionPlan=remote.nutritionPlan;planDraft=null;changed=true;}
-    if((remote.programAt||0)>(state.programAt||0)){state.program=remote.program;state.splitGuide=remote.splitGuide||null;state.programAt=remote.programAt;changed=true;}
+    if((remote.programAt||0)>(state.programAt||0)){state.program=remote.program;state.programSlots=remote.programSlots||null;state.activeSplit=remote.activeSplit||0;state.splitGuide=remote.splitGuide||null;state.programAt=remote.programAt;changed=true;}
     if(changed){captureCloudChanges();persistRaw(true);render();}
   }
 };
