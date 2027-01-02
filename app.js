@@ -933,12 +933,14 @@ function foodSearch(parent,save){
       if(!local.length||immediate||onlyRaw){
         const params=new URLSearchParams({api_key:'DEMO_KEY',pageSize:'75',query:onlyRaw?term+' raw':term});
         if(onlyRaw)params.set('dataType','SR Legacy');
-        sources.push(['USDA','https://api.nal.usda.gov/fdc/v1/foods/search?'+params]);
+        // Our server holds the real key. The shared demo key is the backup if that route can't answer.
+        sources.push(['USDA','/api/foods?'+new URLSearchParams({q:term,raw:onlyRaw?'1':'0'}),'https://api.nal.usda.gov/fdc/v1/foods/search?'+params]);
       }
-      await Promise.all(sources.map(async([source,url])=>{
+      await Promise.all(sources.map(async([source,url,backup])=>{
         if(foodCooldown.get(source)>Date.now()){failed=true;return;}
         try{
-          const response=await fetch(url,{signal:ctrl.signal,referrerPolicy:'no-referrer'});
+          let response=await fetch(url,{signal:ctrl.signal,referrerPolicy:'no-referrer'});
+          if(!response.ok&&backup)response=await fetch(backup,{signal:ctrl.signal,referrerPolicy:'no-referrer'});
           if(response.status===429)foodCooldown.set(source,Date.now()+60000);
           if(!response.ok)throw Error('Search failed');
           const rows=foodRows(await response.json(),source);
@@ -1236,18 +1238,12 @@ function body() {
   const food=card($('view'),'Add food','section-gap');food.id='quick-food';
   pick(food,'Meal',meals,mealSlot,v=>mealSlot=v);
   foodSearch(food,addFood);
-  const foodName=field(food,'Food name (optional)','text','');
-  el('h3','Manual entry or photo',food,'section-gap').id='meal-scan-heading';
   const current=scan?.when===when?scan:null;
   if(current?.message){
     const info=el('p',current.message,food,'inline-status');
     info.setAttribute('role','status');
   }
-  const foodGrid=el('div',null,food,'field-grid'), meal={};
-  for(const [key,label] of [['calories','Calories'],['protein','Protein (g)'],['carbs','Carbs (g)'],['fat','Fat (g)']]) {
-    const input=field(foodGrid,label,'number',current?.result?Math.round(current.result[key]):'');input.min='0';input.step='any';meal[key]=input;
-  }
-  const scanner=el('div',null,food,'meal-scanner section-gap');
+  const scanner=el('div',null,food,'meal-scanner section-gap');scanner.id='meal-scan-heading';
   const grams=field(scanner,'Meal weight (g, optional)','number',current?.grams??'');
   grams.inputMode='decimal';grams.min='0';grams.step='any';grams.placeholder='Food only';
   const take=button('Take a food photo ('+Math.max(0,PHOTO_CAP-photosUsed())+' left today)',scanner,()=>{
@@ -1265,7 +1261,15 @@ function body() {
     if(current.jpeg)button('Review and retry',food,()=>reviewMeal(current,current.jpeg),'section-gap');
     button('Discard scan',food,()=>{clearScan();render();},'subtle section-gap');
   }
-  button('Add to day’s total',food,()=>{
+  // Typing macros by hand is the rare path, so it stays folded unless a scan filled it in.
+  const manual=disclosure(food,'Enter macros manually',!!current?.result||openMenus.has('manual-food'));
+  manual.ontoggle=()=>manual.open?openMenus.add('manual-food'):openMenus.delete('manual-food');
+  const foodName=field(manual,'Food name (optional)','text','');
+  const foodGrid=el('div',null,manual,'field-grid'), meal={};
+  for(const [key,label] of [['calories','Calories'],['protein','Protein (g)'],['carbs','Carbs (g)'],['fat','Fat (g)']]) {
+    const input=field(foodGrid,label,'number',current?.result?Math.round(current.result[key]):'');input.min='0';input.step='any';meal[key]=input;
+  }
+  button('Add to day’s total',manual,()=>{
     const added=Object.entries(meal).filter(([,i])=>i.value!=='');
     if(!added.length||added.some(([,i])=>!(+i.value>=0&&Number.isFinite(+i.value)))){notify('Enter at least one positive number.');return;}
     addFood(Object.fromEntries(added.map(([key,input])=>[key,Number(input.value)])),true);

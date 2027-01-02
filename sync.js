@@ -4,7 +4,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-auth.js";
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
-  doc, getDocFromServer, setDoc, onSnapshot
+  doc, getDocFromServer, setDoc, writeBatch, onSnapshot
 } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
 
@@ -51,6 +51,37 @@ async function unpack(data) {
   return through(Uint8Array.from(atob(data.slice(3)), c => c.charCodeAt(0)), new DecompressionStream("gzip")).text();
 }
 
+// A log too big for one document is split across state-part-0, state-part-1, and so on.
+const PART = 900000;
+const stateRef = uid => doc(db, "users", uid, "workspace", "state");
+const partRef = (uid, i) => doc(db, "users", uid, "workspace", "state-part-" + i);
+
+async function store(uid, data) {
+  if (new Blob([data]).size <= PART) {
+    await setDoc(stateRef(uid), { data, updatedAt: Date.now() }, { merge: true });
+    return;
+  }
+  // Keep parts plain ASCII so one character is one byte and no character is cut in half.
+  const ascii = data.replace(/[\u0080-\uffff]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+  const count = Math.ceil(ascii.length / PART), rev = crypto.randomUUID();
+  // One batch: every part and the index are saved together, or none are.
+  const batch = writeBatch(db);
+  for (let i = 0; i < count; i++) batch.set(partRef(uid, i), { rev, data: ascii.slice(i * PART, (i + 1) * PART) });
+  // Older copies of the app can't parse this marker, so they stop syncing instead of overwriting.
+  batch.set(stateRef(uid), { data: "parts:" + count, rev, updatedAt: Date.now() }, { merge: true });
+  await batch.commit();
+}
+
+async function load(uid, head, attempt = 0) {
+  if (!head?.data?.startsWith("parts:")) return unpack(head?.data);
+  const count = Number(head.data.slice(6));
+  const parts = await Promise.all(Array.from({ length: count }, (_, i) => getDocFromServer(partRef(uid, i))));
+  if (parts.every(p => p.data()?.rev === head.rev)) return unpack(parts.map(p => p.data().data).join(""));
+  // Another device saved while we were reading. Start again from the newest index.
+  if (attempt >= 2) throw { code: "incomplete-cloud-log" };
+  return load(uid, (await getDocFromServer(stateRef(uid))).data(), attempt + 1);
+}
+
 function setStatus(title, detail) {
   if (syncStatus) syncStatus.textContent = title;
   if (syncDetail) syncDetail.textContent = detail;
@@ -93,8 +124,7 @@ async function push(user, current) {
   try {
     setStatus("Syncing...", "Saving your workspace to the cloud");
     const data = await pack(JSON.stringify(window.workspace.export()));
-    await setDoc(doc(db, "users", user.uid, "workspace", "state"),
-      { data, updatedAt: Date.now() }, { merge: true });
+    await store(user.uid, data);
     if (current === generation) {
       failed = false;
       retryBtn.hidden = true;
@@ -148,18 +178,18 @@ async function watch(user) {
     if (authBtn) authBtn.textContent = user ? "Sign out" : "Sign in with Google";
     if (!user) { setStatus("Local workspace", "Saved on this device"); return; }
     setStatus("Syncing...", "Checking cloud data");
-    const ref = doc(db, "users", user.uid, "workspace", "state");
+    const ref = stateRef(user.uid);
     // Require a server read before uploading anything. A cached snapshot alone
     // cannot establish whether this account already has a cloud workspace.
     const snap = await withTimeout(getDocFromServer(ref), 20000);
     if (current !== generation || auth.currentUser?.uid !== user.uid) return;
-    const remote = await unpack(snap.data()?.data);
+    const remote = await withTimeout(load(user.uid, snap.data()), 20000);
     if (remote) window.workspace.merge(JSON.parse(remote));
     ready = true;
     unsubscribe = onSnapshot(ref, { includeMetadataChanges: true }, async update => {
       if (current !== generation || update.metadata.fromCache || update.metadata.hasPendingWrites) return;
       try {
-        const data = await unpack(update.data()?.data);
+        const data = await load(user.uid, update.data());
         if (current !== generation) return;
         if (data) window.workspace.merge(JSON.parse(data));
         if (!writing) setStatus("Synced", user.email || "Cloud active");

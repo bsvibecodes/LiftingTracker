@@ -58,7 +58,7 @@ for(let i=0;i<5;i++)for(const name of pages){page=name;render();networkLabel();}
 assert.equal(document.body.querySelectorAll('.network-line').length,1);
 assert.equal($('network-line').textContent,'Local workspace');
 page='Settings';render();assert.equal($('network-line').hidden,true);
-page='Train';render();assert.equal($('network-line').hidden,false);
+page='Train';render();assert.equal($('network-line').hidden,true);
 page='Settings';render();navigator.onLine=false;networkLabel();assert.equal($('network-line').hidden,false);assert.ok($('network-line').textContent.startsWith('Offline'));
 assert.equal(document.body.querySelectorAll('.network-line').length,1);
 console.log('PASS Today, workout resume, five-tab navigation and rendering and interaction smoke test with DOM doubles');

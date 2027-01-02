@@ -283,3 +283,13 @@ input[type=range]{width:100%;accent-color:var(--gold)}
 }
 
 .set-row input::placeholder{font-weight:400;opacity:.5;font-size:.85em}
+
+@media(max-width:820px){
+.sets{gap:6px}
+.sets>small:empty{display:none}
+.sets>.set-extra{margin:0}
+.sets>.tools{margin:-6px 0 0;gap:6px}
+.sets>.tools>.drawer>summary{min-height:28px;padding:4px 0;font-size:.76rem}
+.sets>.tools>.drawer[open]{padding-bottom:10px}
+.sets>.tools>button{min-height:28px;padding:3px 10px;font-size:.76rem}
+}
