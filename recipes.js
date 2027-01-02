@@ -222,6 +222,9 @@ function recipesPage(){
   const q=el('input',null,search);q.type='search';q.placeholder='Search recipes';q.value=u.f.q;q.setAttribute('aria-label','Search recipes');
   el('button','Search',search,'primary');
   search.onsubmit=e=>{e.preventDefault();u.f.q=q.value.trim();u.rated=false;reload();};
+  const sites=el('div',null,panel,'recipe-chips');
+  for(const [name,url] of [['Allrecipes','https://www.allrecipes.com/search?q='],['Cookwell','https://app.cookwell.com/search?q=']])
+    button('Search '+name,sites,()=>window.open(url+encodeURIComponent(q.value.trim()),'_blank','noopener'));
   const chips=el('div',null,panel,'recipe-chips');
   const chip=(label,on,toggle)=>{const b=button(label,chips,()=>{toggle(!on);redraw();},on?'on':'');b.setAttribute('aria-pressed',on);return b;};
   chip('Fits my macros',u.fit&&!!g,v=>u.fit=v).disabled=!g;
