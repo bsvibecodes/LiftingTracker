@@ -1545,7 +1545,8 @@ function activityEditor(parent,d,draw){
   const a=Planner.ACTIVITY[d.activity];
   const info=estimateActivity(input.value);
   note.textContent=a?a.label.split(' (')[0]+' · ×'+a.factor+(info.summary?' · '+info.summary:''):
-    input.value?'Add training days and durations or choose a multiplier below.':'Rule-based estimate on this device.';
+    input.value?'Add training days and durations or choose a multiplier below.':'';
+  note.hidden=!note.textContent;
   const manual=el('details',null,panel);
   el('summary','Adjust multiplier',manual);
   for(const [key,item] of Object.entries(Planner.ACTIVITY)){
