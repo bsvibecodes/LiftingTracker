@@ -1,6 +1,6 @@
 'use strict';
 const recipeUI={fit:true,meals:4,rated:false,minStars:0,more:false,f:{q:'',category:'',food_group:'',min_rating:'',sort:'fit'},list:[],total:0,offset:0,key:null,run:0};
-const RECIPE_API='https://myplate.food/api/v1/recipes',RECIPE_PAGE=9;
+const RECIPE_API='https://myplate.food/api/v1/recipes',RECIPE_PAGE=6;
 // Held in memory only: the free API does not allow copying its catalog into storage.
 const recipeCache=new Map();
 function mealGoal(){
@@ -20,7 +20,7 @@ const recipeKey=()=>recipeUI.rated?'rated:'+Object.keys(state.recipeRatings||{})
 async function recipeJSON(url){
   if(!recipeCache.has(url)){
     const res=await fetch(url);
-    if(!res.ok)throw Error(res.status===429?'Recipe limit reached for now. Wait a minute and try again.':'The recipe service did not respond. Try again.');
+    if(!res.ok)throw Error(res.status===429?'The free recipe limit was reached. Wait a minute and try again. If it still shows, today’s limit is used up.':'The recipe service did not respond. Try again.');
     recipeCache.set(url,await res.json());
   }
   return recipeCache.get(url);
@@ -39,10 +39,13 @@ async function loadRecipes(box,append){
     let slugs,total;
     if(u.rated){slugs=Object.keys(state.recipeRatings||{}).filter(stars).slice(0,RECIPE_PAGE);total=slugs.length;}
     else{const data=await recipeJSON(RECIPE_API+'?'+recipeParams());slugs=data.results.map(r=>r.slug);total=data.total;}
-    const found=await Promise.all(slugs.map(recipeDetail));
+    const results=await Promise.allSettled(slugs.map(recipeDetail));
     if(run!==u.run)return;
-    u.list=append?[...u.list,...found]:found;u.total=total;u.key=key;
+    const found=results.filter(r=>r.status==='fulfilled').map(r=>r.value),failed=results.find(r=>r.status==='rejected');
+    if(failed&&!found.length)throw failed.reason;
+    u.list=append?[...u.list,...found]:found;u.total=total;u.key=failed?null:key;
     drawRecipes(box);
+    if(failed)el('p',failed.reason.message,box,'card');
   }catch(e){if(run===u.run){u.key=null;box.replaceChildren(el('p',e.message,null,'card'));}}
 }
 function drawRecipes(box){
